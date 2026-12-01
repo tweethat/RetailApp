@@ -15,13 +15,27 @@
         <activity
             android:name=".MainActivity"
             android:exported="true">
-
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-
         </activity>
+
+        <activity
+            android:name=".QueueActivity"
+            android:exported="false"
+            android:label="Queue &amp; Approvals" />
+
+        <activity
+            android:name=".ProductCatalogActivity"
+            android:exported="false"
+            android:label="Product Catalogue" />
+
+        <activity
+            android:name=".StaffActivity"
+            android:exported="false"
+            android:label="Staff Profiles" />
+
     </application>
 
 </manifest>

@@ -6,6 +6,7 @@ import com.retailshop.voice.domain.PackagingConverter
 import com.retailshop.voice.domain.SecurityUtils
 import com.retailshop.voice.domain.ShopProduct
 import com.retailshop.voice.domain.WorkflowStatus
+import com.retailshop.voice.domain.PackagingConversionResult
 import java.io.File
 import java.time.LocalDate
 
@@ -109,8 +110,8 @@ class LegacyCsvMigrator(
                         ?: ShopProduct(sku = sku, name = description, saleUnit = "Unit", baseStockUnit = "Unit")
                     val conv = PackagingConverter.resolve(product, if (qty > 0) qty else 1.0, "", commandType, unitAmt)
                     val baseQty = when (conv) {
-                        is PackagingConverter.Converted -> conv.baseQty
-                        is PackagingConverter.Blocked -> qty
+                        is PackagingConversionResult.Converted -> conv.baseQty
+                        is PackagingConversionResult.Blocked -> qty
                     }
                     val stockGroup = product.effectiveParentSku()
 

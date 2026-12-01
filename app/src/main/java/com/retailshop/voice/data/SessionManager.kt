@@ -4,11 +4,9 @@ object SessionManager {
     @Volatile
     var currentStaff: StaffProfileEntity? = null
 }
-```
 
 And in `app/src/main/java/com/retailshop/voice/data/ShopRepository.kt`, update `saveTransaction(...)` (and add `import com.retailshop.voice.domain.ApprovalPolicy` at the top) so it accepts an optional `overrideApprover: StaffProfileEntity? = null` and `expectedNormalTotal: Double = 0.0`, using `ApprovalPolicy.evaluate(...)`:
 
-```kotlin
     suspend fun saveTransaction(
         actor: StaffProfileEntity,
         req: NewTransactionRequest,

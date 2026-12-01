@@ -96,5 +96,4 @@ object MoneyFormat {
         }
     }
 }
-```
 

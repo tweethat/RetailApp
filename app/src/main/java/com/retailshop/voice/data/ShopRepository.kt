@@ -8,6 +8,7 @@ import com.retailshop.voice.domain.SecurityUtils
 import com.retailshop.voice.domain.ShopProduct
 import com.retailshop.voice.domain.UserRole
 import com.retailshop.voice.domain.WorkflowStatus
+import com.retailshop.voice.domain.ApprovalPolicy
 import java.io.File
 import java.time.LocalDate
 
@@ -219,8 +220,21 @@ class ShopRepository(private val context: Context) {
     suspend fun saveTransaction(
         actor: StaffProfileEntity,
         req: NewTransactionRequest,
+        expectedNormalTotal: Double = req.totalAmount + req.discountAmount,
+        overrideApprover: StaffProfileEntity? = null,
         forceDuplicate: Boolean = false
     ): SaveTxResult = db.withTransaction {
+        val actorRole = UserRole.valueOf(actor.role)
+        val decision = ApprovalPolicy.evaluate(
+            actorRole = actorRole,
+            commandType = req.commandType,
+            posType = req.posType,
+            paymentChannel = req.paymentChannel,
+            expectedNormalTotal = expectedNormalTotal,
+            discountAmount = req.discountAmount
+        )
+        require(decision.allowedForActor) { decision.reason }
+
         val linesSummary = if (req.lines.isNotEmpty()) {
             req.lines.joinToString(";") { "${it.sku}:${it.quantity}:${it.unitPriceOrCost}:${it.lineTotal}" }
         } else {
@@ -247,11 +261,19 @@ class ShopRepository(private val context: Context) {
             }
         }
 
-        val actorRole = UserRole.valueOf(actor.role)
-        val initialStatus = if (actorRole == UserRole.CASHIER) {
+        val hasValidOverride = overrideApprover != null &&
+            UserRole.valueOf(overrideApprover.role).canApproveOrRefund()
+
+        val initialStatus = if (decision.requiresSupervisorApproval && !hasValidOverride) {
             WorkflowStatus.PENDING
         } else {
             WorkflowStatus.APPROVED
+        }
+
+        val effectiveApprover = when {
+            initialStatus != WorkflowStatus.APPROVED -> null
+            hasValidOverride -> overrideApprover
+            else -> actor
         }
 
         val txId = db.transactionDao().insertHeader(
@@ -273,11 +295,12 @@ class ShopRepository(private val context: Context) {
                 totalAmount = req.totalAmount,
                 rawText = req.rawText,
                 status = initialStatus.label,
+                statusNote = if (initialStatus == WorkflowStatus.PENDING) decision.reason else "",
                 idempotencyHash = hash,
                 createdByStaffId = actor.id,
                 createdByName = actor.name,
-                approvedByStaffId = if (initialStatus == WorkflowStatus.APPROVED) actor.id else null,
-                approvedByName = if (initialStatus == WorkflowStatus.APPROVED) actor.name else ""
+                approvedByStaffId = effectiveApprover?.id,
+                approvedByName = effectiveApprover?.name.orEmpty()
             )
         )
 
@@ -305,7 +328,14 @@ class ShopRepository(private val context: Context) {
             "CREATE_TX",
             "Transaction",
             txId.toString(),
-            "Created ${req.commandType} #${txId} (${initialStatus.label}) ₦${MoneyFormat.format(req.totalAmount)}"
+            buildString {
+                append("Created ${req.commandType} #${txId} (${initialStatus.label}) ₦${MoneyFormat.format(req.totalAmount)}")
+                if (hasValidOverride && decision.requiresSupervisorApproval) {
+                    append(" [Instant PIN override by ${overrideApprover?.name}]")
+                } else if (decision.requiresSupervisorApproval) {
+                    append(" [${decision.reason}]")
+                }
+            }
         )
 
         SaveTxResult.Saved(txId, initialStatus)

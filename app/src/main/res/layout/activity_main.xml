@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
-
 <ScrollView
     xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
@@ -9,22 +8,88 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="18dp">
+        android:padding="16dp">
+
+        <TextView
+            android:id="@+id/staffBanner"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Locked — Tap Switch Staff to sign in"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            android:paddingBottom="6dp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingBottom="10dp">
+
+            <Button
+                android:id="@+id/btnSwitchStaff"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="SWITCH STAFF"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btnQueue"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="4dp"
+                android:text="QUEUE (0)"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btnProducts"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="4dp"
+                android:text="SKUS"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btnStaff"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="4dp"
+                android:text="STAFF"
+                android:textSize="11sp" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/mode"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:text="Retail Voice"
-            android:textSize="19sp"
+            android:textSize="17sp"
             android:textStyle="bold"
-            android:paddingBottom="10dp" />
+            android:paddingBottom="8dp" />
 
-        <Button
-            android:id="@+id/speak"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="🎤 TAP AND SPEAK" />
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/speak"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="2"
+                android:text="🎤 TAP AND SPEAK" />
+
+            <Button
+                android:id="@+id/btnClearCurrent"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="6dp"
+                android:text="CLEAR" />
+        </LinearLayout>
 
         <EditText
             android:id="@+id/raw"
@@ -45,7 +110,7 @@
             android:layout_height="wrap_content"
             android:text="Transaction type"
             android:textStyle="bold"
-            android:paddingTop="16dp" />
+            android:paddingTop="12dp" />
 
         <Spinner
             android:id="@+id/typeSpinner"
@@ -57,7 +122,7 @@
             android:layout_height="wrap_content"
             android:text="Product"
             android:textStyle="bold"
-            android:paddingTop="14dp" />
+            android:paddingTop="10dp" />
 
         <AutoCompleteTextView
             android:id="@+id/productSelector"
@@ -72,14 +137,14 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:text="No product selected"
-            android:paddingTop="5dp" />
+            android:paddingTop="4dp" />
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
-            android:paddingTop="12dp">
-        
+            android:paddingTop="10dp">
+
             <EditText
                 android:id="@+id/quantityInput"
                 android:layout_width="0dp"
@@ -87,28 +152,43 @@
                 android:layout_weight="1"
                 android:hint="Quantity"
                 android:inputType="numberDecimal" />
-        
+
             <Button
                 android:id="@+id/speakQuantity"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="🎤 QTY" />
-        
         </LinearLayout>
 
-        <EditText
-            android:id="@+id/amountInput"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:hint="Amount / price (₦)"
-            android:inputType="numberDecimal" />
+            android:orientation="horizontal">
+
+            <EditText
+                android:id="@+id/amountInput"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:hint="Unit Price / Cost (₦)"
+                android:inputType="numberDecimal" />
+
+            <EditText
+                android:id="@+id/discountInput"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="6dp"
+                android:hint="Discount (₦)"
+                android:inputType="numberDecimal" />
+        </LinearLayout>
 
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:text="Payment method"
             android:textStyle="bold"
-            android:paddingTop="12dp" />
+            android:paddingTop="10dp" />
 
         <Spinner
             android:id="@+id/paymentSpinner"
@@ -119,8 +199,8 @@
             android:id="@+id/parsed"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:textSize="16sp"
-            android:paddingTop="18dp"
+            android:textSize="15sp"
+            android:paddingTop="14dp"
             android:paddingBottom="8dp" />
 
         <Button
@@ -135,19 +215,12 @@
             android:layout_height="wrap_content"
             android:text="SAVE CONFIRMED TRANSACTION" />
 
-        <Button
-            android:id="@+id/export"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="EXPORT VOICE INBOX CSV" />
-
         <TextView
             android:id="@+id/status"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:paddingTop="14dp"
+            android:paddingTop="12dp"
             android:paddingBottom="20dp" />
 
     </LinearLayout>
-
 </ScrollView>

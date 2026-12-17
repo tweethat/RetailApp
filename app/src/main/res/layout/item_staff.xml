@@ -6,12 +6,13 @@
     android:orientation="vertical"
     android:padding="10dp"
     android:layout_marginBottom="8dp"
-    android:background="#F5F5F5">
+    android:background="@drawable/bg_card">
 
     <TextView
         android:id="@+id/staffNameRole"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:textColor="@color/text_primary"
         android:textStyle="bold"
         android:textSize="15sp" />
 
@@ -19,6 +20,7 @@
         android:id="@+id/staffStatus"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:textColor="@color/text_secondary"
         android:textSize="12sp"
         android:paddingTop="2dp" />
 

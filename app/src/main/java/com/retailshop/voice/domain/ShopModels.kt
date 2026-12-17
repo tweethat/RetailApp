@@ -32,6 +32,50 @@ enum class WorkflowStatus(val label: String) {
     }
 }
 
+enum class PosResultStatus(val label: String) {
+    SUCCESSFUL("Successful"),
+    FAILED("Failed"),
+    REVERSED("Reversed");
+
+    companion object {
+        fun fromString(raw: String?): PosResultStatus {
+            return entries.firstOrNull {
+                it.label.equals(raw?.trim(), ignoreCase = true) ||
+                    it.name.equals(raw?.trim(), ignoreCase = true)
+            } ?: SUCCESSFUL
+        }
+    }
+}
+
+enum class ExpenseCategory(val label: String) {
+    TRANSPORT("Transport"),
+    POWER_FUEL("Power / Fuel"),
+    RENT("Rent"),
+    STAFF_WAGES("Staff / Wages"),
+    DATA_AIRTIME("Data / Airtime"),
+    REPAIRS_SUPPLIES("Repairs / Supplies"),
+    BANK_CHARGES("Bank Charges"),
+    MISCELLANEOUS("Miscellaneous");
+
+    companion object {
+        fun labels(): List<String> = entries.map { it.label }
+
+        fun fromString(raw: String?): ExpenseCategory {
+            val clean = raw?.trim().orEmpty()
+            return entries.firstOrNull {
+                it.label.equals(clean, ignoreCase = true) || it.name.equals(clean, ignoreCase = true)
+            } ?: MISCELLANEOUS
+        }
+    }
+}
+
+enum class CounterpartyType { CUSTOMER, SUPPLIER }
+
+enum class SettlementType(val label: String) {
+    CUSTOMER_RECEIPT("Customer Receipt"),
+    SUPPLIER_PAYMENT("Supplier Payment")
+}
+
 data class ShopProduct(
     val sku: String,
     val name: String,
@@ -75,6 +119,7 @@ data class ParsedCommandResult(
     val amountText: String,
     val explicitUnitPriceOverride: Boolean,
     val expenseDescription: String,
+    val expenseCategory: String = ExpenseCategory.MISCELLANEOUS.label,
     val posType: String,
     val principal: String,
     val fee: String,

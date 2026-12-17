@@ -114,7 +114,8 @@ data class LedgerTransactionEntity(
     val approvedByName: String = "",
     val parentTransactionId: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val counterpartyId: Long? = null
 )
 
 @Entity(
@@ -142,8 +143,76 @@ data class AuditLogEntity(
     val actorStaffId: Long,
     val actorName: String,
     val actorRole: String,
-    val action: String, // CREATE_TX, APPROVE_TX, DECLINE_TX, REFUND_TX, ADD_SKU, EDIT_SKU, ADD_STAFF, DELETE_STAFF, MIGRATE_CSV
+    val action: String,
     val targetType: String,
     val targetId: String,
     val summary: String
+)
+
+@Entity(
+    tableName = "counterparties",
+    indices = [Index(value = ["type"]), Index(value = ["name"])]
+)
+data class CounterpartyEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val name: String,
+    val type: String, // CUSTOMER or SUPPLIER
+    val phone: String = "",
+    val openingBalance: Double = 0.0,
+    val notes: String = "",
+    val isActive: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "settlements",
+    indices = [Index(value = ["date"]), Index(value = ["counterpartyId"]), Index(value = ["status"])]
+)
+data class SettlementEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val date: String,
+    val settlementType: String, // CUSTOMER_RECEIPT or SUPPLIER_PAYMENT
+    val counterpartyId: Long,
+    val counterpartyName: String,
+    val amount: Double,
+    val paymentMethod: String, // Cash or Bank/POS
+    val accountProvider: String = "",
+    val paymentChannel: String = "",
+    val reference: String = "",
+    val linkedTransactionId: Long? = null,
+    val status: String = "Approved",
+    val statusNote: String = "",
+    val idempotencyHash: String,
+    val createdByStaffId: Long = 0L,
+    val createdByName: String = "",
+    val approvedByStaffId: Long? = null,
+    val approvedByName: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "provider_accounts")
+data class ProviderAccountEntity(
+    @PrimaryKey val providerName: String,
+    val accountType: String = "POS_WALLET", // POS_WALLET or BANK
+    val openingBalance: Double = 0.0,
+    val isActive: Boolean = true
+)
+
+@Entity(
+    tableName = "pos_reconciliations",
+    indices = [Index(value = ["date"])]
+)
+data class PosReconciliationEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val date: String,
+    val expectedCash: Double,
+    val countedCash: Double,
+    val expectedProviderTotal: Double,
+    val countedProviderTotal: Double,
+    val providerBreakdownSummary: String,
+    val checkVariance: Double,
+    val notes: String = "",
+    val closedByStaffId: Long = 0L,
+    val closedByName: String = "",
+    val createdAt: Long = System.currentTimeMillis()
 )

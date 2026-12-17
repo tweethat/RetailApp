@@ -72,32 +72,22 @@ class PosReconciliationActivity : AppCompatActivity() {
         binding.btnTabCloseCheck.setOnClickListener { currentTab = "CHECK_ZERO"; loadTab() }
 
         binding.btnPosSecondaryAction.setOnClickListener {
-            if (currentTab == "FEE_BANDS" && canApprove()) {
-                showFeeTierDialog(null)
-            } else {
-                showFeeLookupDialog()
-            }
+            if (currentTab == "FEE_BANDS" && canApprove()) showFeeTierDialog(null)
+            else showFeeLookupDialog()
         }
         binding.btnPosPrimaryAction.setOnClickListener {
-            if (canApprove()) {
-                showRunCheckZeroDialog()
-            } else {
-                Toast.makeText(this, "Supervisor or Admin required to close Check = 0.", Toast.LENGTH_SHORT).show()
-            }
+            if (canApprove()) showRunCheckZeroDialog()
+            else Toast.makeText(this, "Supervisor or Admin required to close Check = 0.", Toast.LENGTH_SHORT).show()
         }
 
         loadTab()
     }
 
-    private fun canApprove(): Boolean {
-        val role = SessionManager.currentStaff?.let { UserRole.valueOf(it.role) } ?: return false
-        return role.canApproveOrRefund()
-    }
+    private fun canApprove(): Boolean =
+        SessionManager.currentStaff?.let { UserRole.valueOf(it.role).canApproveOrRefund() } ?: false
 
-    private fun isAdmin(): Boolean {
-        val role = SessionManager.currentStaff?.let { UserRole.valueOf(it.role) } ?: return false
-        return role.canManageSetupAndReports()
-    }
+    private fun isAdmin(): Boolean =
+        SessionManager.currentStaff?.let { UserRole.valueOf(it.role).canManageSetupAndReports() } ?: false
 
     private fun loadTab() {
         val staff = SessionManager.currentStaff ?: return
@@ -125,77 +115,69 @@ class PosReconciliationActivity : AppCompatActivity() {
         }
     }
 
-    private fun buildProviderRows(list: List<ProviderBalanceSummary>): List<CardRow> {
-        return list.map { p ->
-            CardRow(
-                title = p.providerName,
-                badge = p.accountType,
-                subtitle = "Opening: ₦${MoneyFormat.format(p.openingBalance)} | OK: ${p.successfulPosCount} | Fail/Rev: ${p.failedOrReversedPosCount}",
-                details = "Inflows: ₦${MoneyFormat.format(p.totalInflows)} | Outflows: ₦${MoneyFormat.format(p.totalOutflows)}\nClosing Balance: ₦${MoneyFormat.format(p.closingBalance)}",
-                primaryLabel = if (isAdmin()) "EDIT OPENING" else null,
-                onPrimary = if (isAdmin()) ({ showEditProviderOpeningDialog(p) }) else null
-            )
-        }
+    private fun buildProviderRows(list: List<ProviderBalanceSummary>): List<CardRow> = list.map { p ->
+        CardRow(
+            title = p.providerName,
+            badge = p.accountType,
+            subtitle = "Opening: ₦${MoneyFormat.format(p.openingBalance)} | OK: ${p.successfulPosCount} | Fail/Rev: ${p.failedOrReversedPosCount}",
+            details = "Inflows: ₦${MoneyFormat.format(p.totalInflows)} | Outflows: ₦${MoneyFormat.format(p.totalOutflows)}\nClosing Balance: ₦${MoneyFormat.format(p.closingBalance)}",
+            primaryLabel = if (isAdmin()) "EDIT OPENING" else null,
+            onPrimary = if (isAdmin()) ({ showEditProviderOpeningDialog(p) }) else null
+        )
     }
 
-    private fun buildPosTxRows(actor: StaffProfileEntity, txs: List<TransactionWithLines>): List<CardRow> {
-        return txs.map { item ->
-            val tx = item.transaction
-            val posStatus = PosResultStatus.fromString(tx.posResultStatus)
-            val net = MoneyFormat.format(tx.feeCharged - tx.providerCharge)
-            CardRow(
-                title = "#${tx.id} • ${tx.posType} • ₦${MoneyFormat.format(tx.principalAmount)}",
-                badge = "${posStatus.label} (${tx.status})",
-                subtitle = "${tx.date} | ${tx.accountProvider} | ${tx.paymentChannel}",
-                details = "Fee: ₦${MoneyFormat.format(tx.feeCharged)} | Provider Charge: ₦${MoneyFormat.format(tx.providerCharge)} | Net: ₦$net" +
-                    if (tx.statusNote.isNotBlank()) "\nNote: ${tx.statusNote}" else "",
-                primaryLabel = if (canApprove() && posStatus != PosResultStatus.REVERSED) "MARK REVERSED" else if (canApprove()) "MARK OK" else null,
-                onPrimary = if (canApprove()) ({
-                    val target = if (posStatus == PosResultStatus.REVERSED) PosResultStatus.SUCCESSFUL else PosResultStatus.REVERSED
-                    promptStatusNote(actor, tx.id, target)
-                }) else null,
-                secondaryLabel = if (canApprove() && posStatus != PosResultStatus.FAILED) "MARK FAILED" else null,
-                onSecondary = if (canApprove() && posStatus != PosResultStatus.FAILED) ({
-                    promptStatusNote(actor, tx.id, PosResultStatus.FAILED)
-                }) else null
-            )
-        }
+    private fun buildPosTxRows(actor: StaffProfileEntity, txs: List<TransactionWithLines>): List<CardRow> = txs.map { item ->
+        val tx = item.transaction
+        val posStatus = PosResultStatus.fromString(tx.posResultStatus)
+        val net = MoneyFormat.format(tx.feeCharged - tx.providerCharge)
+        CardRow(
+            title = "#${tx.id} • ${tx.posType} • ₦${MoneyFormat.format(tx.principalAmount)}",
+            badge = "${posStatus.label} (${tx.status})",
+            subtitle = "${tx.date} | ${tx.accountProvider} | ${tx.paymentChannel}",
+            details = "Fee: ₦${MoneyFormat.format(tx.feeCharged)} | Provider Charge: ₦${MoneyFormat.format(tx.providerCharge)} | Net: ₦$net" +
+                if (tx.statusNote.isNotBlank()) "\nNote: ${tx.statusNote}" else "",
+            primaryLabel = if (canApprove() && posStatus != PosResultStatus.REVERSED) "MARK REVERSED" else if (canApprove()) "MARK OK" else null,
+            onPrimary = if (canApprove()) ({
+                val target = if (posStatus == PosResultStatus.REVERSED) PosResultStatus.SUCCESSFUL else PosResultStatus.REVERSED
+                promptStatusNote(actor, tx.id, target)
+            }) else null,
+            secondaryLabel = if (canApprove() && posStatus != PosResultStatus.FAILED) "MARK FAILED" else null,
+            onSecondary = if (canApprove() && posStatus != PosResultStatus.FAILED) ({
+                promptStatusNote(actor, tx.id, PosResultStatus.FAILED)
+            }) else null
+        )
     }
 
-    private fun buildFeeBandRows(tiers: List<PosFeeTierEntity>): List<CardRow> {
-        return tiers.map { tier ->
-            CardRow(
-                title = "${tier.transactionType}: ₦${MoneyFormat.format(tier.fromAmount)} – ₦${MoneyFormat.format(tier.toAmount)}",
-                badge = "Fee ₦${MoneyFormat.format(tier.suggestedFee)}",
-                subtitle = "Tier #${tier.id}",
-                details = "Suggested customer fee for principal in this range.",
-                primaryLabel = if (canApprove()) "EDIT" else null,
-                onPrimary = if (canApprove()) ({ showFeeTierDialog(tier) }) else null,
-                secondaryLabel = if (canApprove()) "DELETE" else null,
-                onSecondary = if (canApprove()) ({
-                    val actor = SessionManager.currentStaff ?: return@CardRow
-                    lifecycleScope.launch {
-                        withContext(Dispatchers.IO) { repository.deleteFeeTier(actor, tier.id) }
-                        loadTab()
-                    }
-                }) else null
-            )
-        }
+    private fun buildFeeBandRows(tiers: List<PosFeeTierEntity>): List<CardRow> = tiers.map { tier ->
+        CardRow(
+            title = "${tier.transactionType}: ₦${MoneyFormat.format(tier.fromAmount)} – ₦${MoneyFormat.format(tier.toAmount)}",
+            badge = "Fee ₦${MoneyFormat.format(tier.suggestedFee)}",
+            subtitle = "Tier #${tier.id}",
+            details = "Suggested customer fee for principal in this range.",
+            primaryLabel = if (canApprove()) "EDIT" else null,
+            onPrimary = if (canApprove()) ({ showFeeTierDialog(tier) }) else null,
+            secondaryLabel = if (canApprove()) "DELETE" else null,
+            onSecondary = if (canApprove()) ({
+                val actor = SessionManager.currentStaff ?: return@CardRow
+                lifecycleScope.launch {
+                    withContext(Dispatchers.IO) { repository.deleteFeeTier(actor, tier.id) }
+                    loadTab()
+                }
+            }) else null
+        )
     }
 
-    private fun buildCheckHistoryRows(recs: List<PosReconciliationEntity>): List<CardRow> {
-        return recs.map { r ->
-            val ok = kotlin.math.abs(r.checkVariance) < 0.01
-            CardRow(
-                title = "${r.date} • Check = ₦${MoneyFormat.format(r.checkVariance)}",
-                badge = if (ok) "CHECK = 0 ✓" else "VARIANCE",
-                subtitle = "Closed by ${r.closedByName}",
-                details = "Cash: Counted ₦${MoneyFormat.format(r.countedCash)} vs Expected ₦${MoneyFormat.format(r.expectedCash)}\n" +
-                    "Providers: Counted ₦${MoneyFormat.format(r.countedProviderTotal)} vs Expected ₦${MoneyFormat.format(r.expectedProviderTotal)}\n" +
-                    r.providerBreakdownSummary +
-                    if (r.notes.isNotBlank()) "\nNotes: ${r.notes}" else ""
-            )
-        }
+    private fun buildCheckHistoryRows(recs: List<PosReconciliationEntity>): List<CardRow> = recs.map { r ->
+        val ok = kotlin.math.abs(r.checkVariance) < 0.01
+        CardRow(
+            title = "${r.date} • Check = ₦${MoneyFormat.format(r.checkVariance)}",
+            badge = if (ok) "CHECK = 0 ✓" else "VARIANCE",
+            subtitle = "Closed by ${r.closedByName}",
+            details = "Cash: Counted ₦${MoneyFormat.format(r.countedCash)} vs Expected ₦${MoneyFormat.format(r.expectedCash)}\n" +
+                "Providers: Counted ₦${MoneyFormat.format(r.countedProviderTotal)} vs Expected ₦${MoneyFormat.format(r.expectedProviderTotal)}\n" +
+                r.providerBreakdownSummary +
+                if (r.notes.isNotBlank()) "\nNotes: ${r.notes}" else ""
+        )
     }
 
     private fun promptStatusNote(actor: StaffProfileEntity, txId: Long, targetStatus: PosResultStatus) {
@@ -248,11 +230,8 @@ class PosReconciliationActivity : AppCompatActivity() {
                 val principal = principalIn.text.toString().replace(",", "").toDoubleOrNull() ?: 0.0
                 lifecycleScope.launch {
                     val fee = withContext(Dispatchers.IO) { repository.lookupSuggestedPosFee(posType, principal) }
-                    resultView.text = if (fee != null) {
-                        "Suggested Fee: ₦${MoneyFormat.format(fee)}"
-                    } else {
-                        "No fee band configured for ₦${MoneyFormat.format(principal)}"
-                    }
+                    resultView.text = if (fee != null) "Suggested Fee: ₦${MoneyFormat.format(fee)}"
+                    else "No fee band configured for ₦${MoneyFormat.format(principal)}"
                 }
             }
         }
@@ -352,10 +331,9 @@ class PosReconciliationActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(36, 16, 36, 8)
         }
-        val info = TextView(this).apply {
+        layout.addView(TextView(this).apply {
             text = "Expected Cash: ₦${MoneyFormat.format(expectedCash)}\nEnter actual physical Cash & each Provider wallet balance:"
-        }
-        layout.addView(info)
+        })
 
         val cashIn = EditText(this).apply {
             hint = "Counted Physical Cash (₦)"
@@ -366,16 +344,15 @@ class PosReconciliationActivity : AppCompatActivity() {
 
         val providerInputs = linkedMapOf<String, EditText>()
         for (p in providers) {
-            val label = TextView(this).apply {
+            layout.addView(TextView(this).apply {
                 text = "${p.providerName} (Expected: ₦${MoneyFormat.format(p.closingBalance)})"
                 setPadding(0, 8, 0, 0)
-            }
+            })
             val edit = EditText(this).apply {
                 hint = "Actual ${p.providerName} (₦)"
                 inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
                 setText(MoneyFormat.format(p.closingBalance))
             }
-            layout.addView(label)
             layout.addView(edit)
             providerInputs[p.providerName] = edit
         }
@@ -407,11 +384,8 @@ class PosReconciliationActivity : AppCompatActivity() {
                             notes = notesIn.text.toString()
                         )
                     }
-                    val msg = if (check.isBalancedZero) {
-                        "Check = 0 ✓ Reconciled cleanly!"
-                    } else {
-                        "Saved with Variance Check = ₦${MoneyFormat.format(check.checkVariance)}"
-                    }
+                    val msg = if (check.isBalancedZero) "Check = 0 ✓ Reconciled cleanly!"
+                    else "Saved with Variance Check = ₦${MoneyFormat.format(check.checkVariance)}"
                     Toast.makeText(this@PosReconciliationActivity, msg, Toast.LENGTH_LONG).show()
                     currentTab = "CHECK_ZERO"
                     loadTab()
@@ -441,4 +415,12 @@ class PosReconciliationActivity : AppCompatActivity() {
             val hasPrimary = row.primaryLabel != null && row.onPrimary != null
             val hasSecondary = row.secondaryLabel != null && row.onSecondary != null
             holder.b.cardActionRow.visibility = if (hasPrimary || hasSecondary) View.VISIBLE else View.GONE
-            holder
+            holder.b.btnCardPrimary.visibility = if (hasPrimary) View.VISIBLE else View.GONE
+            holder.b.btnCardSecondary.visibility = if (hasSecondary) View.VISIBLE else View.GONE
+            holder.b.btnCardPrimary.text = row.primaryLabel.orEmpty()
+            holder.b.btnCardSecondary.text = row.secondaryLabel.orEmpty()
+            holder.b.btnCardPrimary.setOnClickListener { row.onPrimary?.invoke() }
+            holder.b.btnCardSecondary.setOnClickListener { row.onSecondary?.invoke() }
+        }
+    }
+}

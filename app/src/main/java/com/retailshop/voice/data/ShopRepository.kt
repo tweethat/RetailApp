@@ -2,13 +2,26 @@ package com.retailshop.voice.data
 
 import android.content.Context
 import androidx.room.withTransaction
+import com.retailshop.voice.domain.AccountingEngine
+import com.retailshop.voice.domain.ApprovalPolicy
+import com.retailshop.voice.domain.CounterpartySnapshot
+import com.retailshop.voice.domain.CounterpartyType
 import com.retailshop.voice.domain.CsvUtils
+import com.retailshop.voice.domain.FeeBand
+import com.retailshop.voice.domain.FinancialReportBundle
+import com.retailshop.voice.domain.LedgerLineSnapshot
+import com.retailshop.voice.domain.LedgerTxSnapshot
 import com.retailshop.voice.domain.MoneyFormat
+import com.retailshop.voice.domain.PosFeeEngine
+import com.retailshop.voice.domain.PosResultStatus
+import com.retailshop.voice.domain.ProviderOpening
+import com.retailshop.voice.domain.ReconciliationCheckResult
 import com.retailshop.voice.domain.SecurityUtils
+import com.retailshop.voice.domain.SettlementSnapshot
+import com.retailshop.voice.domain.SetupSnapshot
 import com.retailshop.voice.domain.ShopProduct
 import com.retailshop.voice.domain.UserRole
 import com.retailshop.voice.domain.WorkflowStatus
-import com.retailshop.voice.domain.ApprovalPolicy
 import java.io.File
 import java.time.LocalDate
 
@@ -31,6 +44,7 @@ data class NewTransactionRequest(
     val accountProvider: String = "",
     val paymentChannel: String = "",
     val counterpartyRef: String = "",
+    val counterpartyId: Long? = null,
     val expenseCategory: String = "",
     val description: String = "",
     val posType: String = "",
@@ -84,18 +98,39 @@ class ShopRepository(private val context: Context) {
         if (db.setupDao().getSetup() == null) {
             db.setupDao().upsertSetup(ShopSetupEntity())
         }
-        if (db.setupDao().countFeeTiers() == 0) {
-            val types = listOf("Cash Withdrawal", "Cash Back", "Cash Deposit / Instant Transfer")
-            val tiers = types.flatMap { type ->
-                listOf(
-                    PosFeeTierEntity(transactionType = type, fromAmount = 0.0, toAmount = 5000.0, suggestedFee = 100.0),
-                    PosFeeTierEntity(transactionType = type, fromAmount = 5000.01, toAmount = 10000.0, suggestedFee = 200.0),
-                    PosFeeTierEntity(transactionType = type, fromAmount = 10000.01, toAmount = 20000.0, suggestedFee = 300.0),
-                    PosFeeTierEntity(transactionType = type, fromAmount = 20000.01, toAmount = 50000.0, suggestedFee = 500.0),
-                    PosFeeTierEntity(transactionType = type, fromAmount = 50000.01, toAmount = 100000.0, suggestedFee = 1000.0)
-                )
-            }
-            db.setupDao().insertFeeTiers(tiers)
+        val existingTiers = db.setupDao().getAllFeeTiers()
+        if (existingTiers.isEmpty()) {
+            db.setupDao().insertFeeTiers(
+                PosFeeEngine.defaultFeeBands().map {
+                    PosFeeTierEntity(
+                        transactionType = it.transactionType,
+                        fromAmount = it.fromAmount,
+                        toAmount = it.toAmount,
+                        suggestedFee = it.suggestedFee
+                    )
+                }
+            )
+        } else if (existingTiers.none { it.transactionType == "Withdrawal" }) {
+            // Align v1 "Cash Withdrawal" seed so parser's "Withdrawal" matches directly
+            val withdrawalBands = PosFeeEngine.defaultFeeBands()
+                .filter { it.transactionType == "Withdrawal" || it.transactionType == "Transfer" }
+                .map {
+                    PosFeeTierEntity(
+                        transactionType = it.transactionType,
+                        fromAmount = it.fromAmount,
+                        toAmount = it.toAmount,
+                        suggestedFee = it.suggestedFee
+                    )
+                }
+            db.setupDao().insertFeeTiers(withdrawalBands)
+        }
+
+        if (db.providerAccountDao().countAll() == 0) {
+            db.providerAccountDao().insertIgnore(
+                PosFeeEngine.defaultProviders.map { (name, type) ->
+                    ProviderAccountEntity(providerName = name, accountType = type, openingBalance = 0.0)
+                }
+            )
         }
     }
 
@@ -174,7 +209,7 @@ class ShopRepository(private val context: Context) {
         require(UserRole.valueOf(actor.role).canManageStaff()) { "Only Admin can deactivate/activate staff." }
         val target = db.staffDao().getById(targetId) ?: return false
         if (!active && target.role == UserRole.ADMIN.name && db.staffDao().countActiveAdmins() <= 1) {
-            return false // Never allow locking out the last active Admin
+            return false
         }
         db.staffDao().update(target.copy(isActive = active))
         val action = if (active) "ACTIVATE_STAFF" else "DEACTIVATE_STAFF"
@@ -215,6 +250,355 @@ class ShopRepository(private val context: Context) {
         )
     }
 
+    // --- POS FEE TIERS & PROVIDERS ---
+
+    suspend fun lookupSuggestedPosFee(posType: String, principal: Double): Double? {
+        if (posType.isBlank() || principal <= 0.0) return null
+        val bands = db.setupDao().getAllFeeTiers().map {
+            FeeBand(it.id, it.transactionType, it.fromAmount, it.toAmount, it.suggestedFee)
+        }
+        return PosFeeEngine.lookupFee(posType, principal, bands)
+    }
+
+    suspend fun getAllFeeTiers(): List<PosFeeTierEntity> = db.setupDao().getAllFeeTiers()
+
+    suspend fun saveFeeTier(actor: StaffProfileEntity, tier: PosFeeTierEntity) {
+        require(UserRole.valueOf(actor.role).canApproveOrRefund()) { "Supervisor/Admin required." }
+        db.setupDao().upsertFeeTier(tier)
+        logAudit(
+            actor,
+            "SAVE_FEE_TIER",
+            "PosFeeTier",
+            tier.transactionType,
+            "${tier.transactionType}: ₦${MoneyFormat.format(tier.fromAmount)}–₦${MoneyFormat.format(tier.toAmount)} => Fee ₦${MoneyFormat.format(tier.suggestedFee)}"
+        )
+    }
+
+    suspend fun deleteFeeTier(actor: StaffProfileEntity, id: Long) {
+        require(UserRole.valueOf(actor.role).canApproveOrRefund()) { "Supervisor/Admin required." }
+        db.setupDao().deleteFeeTier(id)
+        logAudit(actor, "DELETE_FEE_TIER", "PosFeeTier", id.toString(), "Deleted fee tier #$id")
+    }
+
+    suspend fun getProviderAccounts(): List<ProviderAccountEntity> = db.providerAccountDao().getAll()
+
+    suspend fun saveProviderOpeningBalance(actor: StaffProfileEntity, providerName: String, accountType: String, openingBalance: Double) {
+        require(UserRole.valueOf(actor.role).canManageSetupAndReports()) { "Admin required." }
+        db.withTransaction {
+            db.providerAccountDao().upsert(
+                ProviderAccountEntity(
+                    providerName = providerName.trim(),
+                    accountType = accountType,
+                    openingBalance = MoneyFormat.round2(openingBalance),
+                    isActive = true
+                )
+            )
+            val totalProviderOpening = db.providerAccountDao().getAll().sumOf { it.openingBalance }
+            val setup = db.setupDao().getSetup() ?: ShopSetupEntity()
+            db.setupDao().upsertSetup(setup.copy(openingBankPos = MoneyFormat.round2(totalProviderOpening)))
+            logAudit(
+                actor,
+                "EDIT_PROVIDER_OPENING",
+                "ProviderAccount",
+                providerName,
+                "Set opening balance for $providerName to ₦${MoneyFormat.format(openingBalance)}"
+            )
+        }
+    }
+
+    // --- COUNTERPARTIES (CUSTOMERS & SUPPLIERS) & SETTLEMENTS ---
+
+    suspend fun getCounterparties(type: CounterpartyType? = null): List<CounterpartyEntity> {
+        return if (type == null) db.counterpartyDao().getActive()
+        else db.counterpartyDao().getByType(type.name)
+    }
+
+    suspend fun saveCounterparty(actor: StaffProfileEntity, entity: CounterpartyEntity): Long {
+        val isNew = entity.id == 0L
+        val id = if (isNew) {
+            db.counterpartyDao().insert(entity)
+        } else {
+            db.counterpartyDao().update(entity)
+            entity.id
+        }
+        logAudit(
+            actor,
+            if (isNew) "ADD_PARTY" else "EDIT_PARTY",
+            "Counterparty",
+            id.toString(),
+            "${if (isNew) "Added" else "Updated"} ${entity.type} '${entity.name}' (Opening: ₦${MoneyFormat.format(entity.openingBalance)})"
+        )
+        return id
+    }
+
+    suspend fun recordSettlement(
+        actor: StaffProfileEntity,
+        settlementType: SettlementType,
+        counterparty: CounterpartyEntity,
+        amount: Double,
+        paymentMethod: String,
+        accountProvider: String,
+        paymentChannel: String,
+        reference: String,
+        date: String = LocalDate.now().toString()
+    ): Long = db.withTransaction {
+        val role = UserRole.valueOf(actor.role)
+        if (settlementType == SettlementType.SUPPLIER_PAYMENT) {
+            require(role.canRecordPurchaseOrExpense()) { "Supplier payment requires Admin or Supervisor." }
+        }
+        require(amount > 0.0) { "Amount must be greater than zero." }
+        if (paymentMethod == "Bank/POS") {
+            require(accountProvider.isNotBlank()) { "Account/provider is required for Bank/POS." }
+        }
+
+        val hash = SecurityUtils.buildTransactionFingerprint(
+            date = date,
+            commandType = settlementType.name,
+            paymentMethod = paymentMethod,
+            account = accountProvider,
+            reference = reference,
+            posType = "",
+            principal = MoneyFormat.format(amount),
+            fee = "0",
+            linesSummary = "${counterparty.id}:${counterparty.name}:$amount"
+        )
+        val fiveMinutesAgo = System.currentTimeMillis() - 5 * 60 * 1000L
+        val dup = db.settlementDao().findRecentDuplicate(hash, fiveMinutesAgo)
+        if (dup != null) return@withTransaction dup.id
+
+        val id = db.settlementDao().insert(
+            SettlementEntity(
+                date = date,
+                settlementType = settlementType.name,
+                counterpartyId = counterparty.id,
+                counterpartyName = counterparty.name,
+                amount = MoneyFormat.round2(amount),
+                paymentMethod = paymentMethod,
+                accountProvider = accountProvider,
+                paymentChannel = paymentChannel,
+                reference = reference,
+                status = WorkflowStatus.APPROVED.label,
+                idempotencyHash = hash,
+                createdByStaffId = actor.id,
+                createdByName = actor.name,
+                approvedByStaffId = actor.id,
+                approvedByName = actor.name
+            )
+        )
+        logAudit(
+            actor,
+            "RECORD_SETTLEMENT",
+            "Settlement",
+            id.toString(),
+            "${settlementType.label} for ${counterparty.name}: ₦${MoneyFormat.format(amount)} via $paymentMethod ${accountProvider}".trim()
+        )
+        id
+    }
+
+    suspend fun getRecentSettlements(limit: Int = 200): List<SettlementEntity> =
+        db.settlementDao().getRecent(limit)
+
+    // --- POS RECONCILIATION (CHECK = 0) ---
+
+    suspend fun getPosTransactions(limit: Int = 200): List<TransactionWithLines> =
+        db.transactionDao().getPosTransactions(limit)
+
+    suspend fun updatePosResultStatus(
+        actor: StaffProfileEntity,
+        txId: Long,
+        newPosStatus: PosResultStatus,
+        note: String
+    ) = db.withTransaction {
+        require(UserRole.valueOf(actor.role).canApproveOrRefund()) { "Supervisor/Admin required." }
+        val item = db.transactionDao().getByIdWithLines(txId) ?: return@withTransaction
+        val tx = item.transaction
+        require(tx.commandType == "POS / Transfer") { "Only POS / Transfer transactions support POS status updates." }
+
+        db.transactionDao().updateHeader(
+            tx.copy(
+                posResultStatus = newPosStatus.label,
+                statusNote = note.trim().ifBlank { "POS status -> ${newPosStatus.label}" },
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        logAudit(
+            actor,
+            "UPDATE_POS_STATUS",
+            "Transaction",
+            txId.toString(),
+            "POS #$txId marked ${newPosStatus.label}: $note"
+        )
+    }
+
+    suspend fun savePosReconciliation(
+        actor: StaffProfileEntity,
+        date: String,
+        check: ReconciliationCheckResult,
+        providerSummary: String,
+        notes: String
+    ): Long = db.withTransaction {
+        require(UserRole.valueOf(actor.role).canApproveOrRefund()) { "Supervisor/Admin required." }
+        val id = db.posReconciliationDao().insert(
+            PosReconciliationEntity(
+                date = date,
+                expectedCash = check.expectedCash,
+                countedCash = check.countedCash,
+                expectedProviderTotal = check.expectedProviderTotal,
+                countedProviderTotal = check.countedProviderTotal,
+                providerBreakdownSummary = providerSummary,
+                checkVariance = check.checkVariance,
+                notes = notes.trim(),
+                closedByStaffId = actor.id,
+                closedByName = actor.name
+            )
+        )
+        logAudit(
+            actor,
+            "POS_RECONCILIATION",
+            "PosReconciliation",
+            id.toString(),
+            "Reconciled $date | Check=${MoneyFormat.format(check.checkVariance)} | Cash=${MoneyFormat.format(check.countedCash)}/${MoneyFormat.format(check.expectedCash)}"
+        )
+        id
+    }
+
+    suspend fun getRecentReconciliations(limit: Int = 60): List<PosReconciliationEntity> =
+        db.posReconciliationDao().getRecent(limit)
+
+    // --- SHOP SETUP & TOTAL VIEW FINANCIAL DASHBOARD ---
+
+    suspend fun getShopSetup(): ShopSetupEntity = db.setupDao().getSetup() ?: ShopSetupEntity()
+
+    suspend fun saveShopSetup(actor: StaffProfileEntity, setup: ShopSetupEntity) {
+        require(UserRole.valueOf(actor.role).canManageSetupAndReports()) { "Only Admin can update Shop Setup." }
+        db.setupDao().upsertSetup(setup.copy(id = 1))
+        logAudit(
+            actor,
+            "EDIT_SHOP_SETUP",
+            "ShopSetup",
+            "1",
+            "Updated Shop Setup (${setup.businessName}, Start=${setup.bookStartDate}, Cash=₦${MoneyFormat.format(setup.openingCash)})"
+        )
+    }
+
+    suspend fun buildFinancialReport(
+        fromDate: String = "0000-00-00",
+        toDate: String = LocalDate.now().toString()
+    ): FinancialReportBundle {
+        val setup = getShopSetup()
+        val products = db.productDao().getAllProducts().map { it.toDomain() }
+        val providers = db.providerAccountDao().getAll().map {
+            ProviderOpening(it.providerName, it.accountType, it.openingBalance)
+        }
+        val parties = db.counterpartyDao().getAll().map {
+            CounterpartySnapshot(it.id, it.name, it.type, it.phone, it.openingBalance, it.isActive)
+        }
+        val txs = db.transactionDao().getAllWithLines().map { item ->
+            val t = item.transaction
+            LedgerTxSnapshot(
+                id = t.id,
+                date = t.date,
+                commandType = t.commandType,
+                paymentMethod = t.paymentMethod,
+                accountProvider = t.accountProvider,
+                counterpartyId = t.counterpartyId,
+                counterpartyRef = t.counterpartyRef,
+                expenseCategory = t.expenseCategory,
+                posType = t.posType,
+                principalAmount = t.principalAmount,
+                feeCharged = t.feeCharged,
+                providerCharge = t.providerCharge,
+                posResultStatus = t.posResultStatus,
+                discountAmount = t.discountAmount,
+                totalAmount = t.totalAmount,
+                status = t.status,
+                lines = item.lines.map { l ->
+                    LedgerLineSnapshot(
+                        sku = l.sku,
+                        quantity = l.quantity,
+                        baseQty = l.baseQty,
+                        stockGroupSku = l.stockGroupSku,
+                        lineTotal = l.lineTotal,
+                        unitCostSnapshot = l.unitCostSnapshot
+                    )
+                }
+            )
+        }
+        val settlements = db.settlementDao().getAll().map { s ->
+            SettlementSnapshot(
+                id = s.id,
+                date = s.date,
+                settlementType = s.settlementType,
+                counterpartyId = s.counterpartyId,
+                counterpartyName = s.counterpartyName,
+                amount = s.amount,
+                paymentMethod = s.paymentMethod,
+                accountProvider = s.accountProvider,
+                status = s.status
+            )
+        }
+
+        return AccountingEngine.generateFinancialReport(
+            setup = SetupSnapshot(
+                businessName = setup.businessName,
+                bookStartDate = setup.bookStartDate,
+                openingCash = setup.openingCash,
+                openingReceivables = setup.openingReceivables,
+                openingPayables = setup.openingPayables,
+                openingOtherAssets = setup.openingOtherAssets,
+                openingOtherLiabilities = setup.openingOtherLiabilities
+            ),
+            products = products,
+            providerOpenings = providers,
+            counterparties = parties,
+            transactions = txs,
+            settlements = settlements,
+            fromDate = fromDate,
+            toDate = toDate
+        )
+    }
+
+    suspend fun buildFinancialReportCsv(fromDate: String, toDate: String): String {
+        val bundle = buildFinancialReport(fromDate, toDate)
+        val pnl = bundle.periodPnl
+        val bs = bundle.balanceSheet
+        val rows = mutableListOf(
+            CsvUtils.toCsvRow(listOf("Section", "Line Item", "Amount (₦)"))
+        )
+        rows.add(CsvUtils.toCsvRow(listOf("P&L ($fromDate..$toDate)", "Gross Sales", MoneyFormat.format(pnl.grossSales))))
+        rows.add(CsvUtils.toCsvRow(listOf("P&L", "Sales Discounts", MoneyFormat.format(pnl.salesDiscounts))))
+        rows.add(CsvUtils.toCsvRow(listOf("P&L", "Net Sales", MoneyFormat.format(pnl.netSales))))
+        rows.add(CsvUtils.toCsvRow(listOf("P&L", "Cost of Goods Sold (COGS)", MoneyFormat.format(pnl.cogs))))
+        rows.add(CsvUtils.toCsvRow(listOf("P&L", "Gross Profit", MoneyFormat.format(pnl.grossProfit))))
+        rows.add(CsvUtils.toCsvRow(listOf("P&L", "POS Fees Charged", MoneyFormat.format(pnl.posFeeCharged))))
+        rows.add(CsvUtils.toCsvRow(listOf("P&L", "POS Provider Charges", MoneyFormat.format(pnl.posProviderCharges))))
+        rows.add(CsvUtils.toCsvRow(listOf("P&L", "Net POS Income", MoneyFormat.format(pnl.netPosIncome))))
+        pnl.expensesByCategory.forEach { (cat, amt) ->
+            rows.add(CsvUtils.toCsvRow(listOf("P&L Expense", cat, MoneyFormat.format(amt))))
+        }
+        rows.add(CsvUtils.toCsvRow(listOf("P&L", "Total Expenses", MoneyFormat.format(pnl.totalExpenses))))
+        rows.add(CsvUtils.toCsvRow(listOf("P&L", "Net Profit", MoneyFormat.format(pnl.netProfit))))
+
+        rows.add(CsvUtils.toCsvRow(listOf("Balance Sheet (As of ${bs.asOfDate})", "Cash on Hand", MoneyFormat.format(bs.cashOnHand))))
+        rows.add(CsvUtils.toCsvRow(listOf("Balance Sheet", "Total Bank & POS Providers", MoneyFormat.format(bs.totalBankAndPos))))
+        rows.add(CsvUtils.toCsvRow(listOf("Balance Sheet", "Inventory at Cost", MoneyFormat.format(bs.inventoryAtCost))))
+        rows.add(CsvUtils.toCsvRow(listOf("Balance Sheet", "Accounts Receivable (Debtors)", MoneyFormat.format(bs.accountsReceivable))))
+        rows.add(CsvUtils.toCsvRow(listOf("Balance Sheet", "Other Assets", MoneyFormat.format(bs.otherAssets))))
+        rows.add(CsvUtils.toCsvRow(listOf("Balance Sheet", "Total Assets", MoneyFormat.format(bs.totalAssets))))
+        rows.add(CsvUtils.toCsvRow(listOf("Balance Sheet", "Accounts Payable (Suppliers)", MoneyFormat.format(bs.accountsPayable))))
+        rows.add(CsvUtils.toCsvRow(listOf("Balance Sheet", "Other Liabilities", MoneyFormat.format(bs.otherLiabilities))))
+        rows.add(CsvUtils.toCsvRow(listOf("Balance Sheet", "Total Liabilities", MoneyFormat.format(bs.totalLiabilities))))
+        rows.add(CsvUtils.toCsvRow(listOf("Balance Sheet", "Opening Capital", MoneyFormat.format(bs.openingCapital))))
+        rows.add(CsvUtils.toCsvRow(listOf("Balance Sheet", "Cumulative Net Profit", MoneyFormat.format(bs.cumulativeNetProfit))))
+        rows.add(CsvUtils.toCsvRow(listOf("Balance Sheet", "Total Equity", MoneyFormat.format(bs.totalEquity))))
+        rows.add(CsvUtils.toCsvRow(listOf("Balance Sheet", "Check (Assets - L - E)", MoneyFormat.format(bs.balanceCheck))))
+
+        bundle.providerBalances.forEach { p ->
+            rows.add(CsvUtils.toCsvRow(listOf("Provider Balance", p.providerName, MoneyFormat.format(p.closingBalance))))
+        }
+        return rows.joinToString("\n") + "\n"
+    }
+
     // --- TRANSACTIONS & WORKFLOW ---
 
     suspend fun saveTransaction(
@@ -235,6 +619,19 @@ class ShopRepository(private val context: Context) {
         )
         require(decision.allowedForActor) { decision.reason }
 
+        var resolvedPartyId = req.counterpartyId
+        val partyRef = req.counterpartyRef.trim()
+        if (resolvedPartyId == null && partyRef.isNotBlank() &&
+            (req.commandType == "Sale" || req.commandType == "Purchase") &&
+            req.paymentMethod == "Credit"
+        ) {
+            val expectedType = if (req.commandType == "Sale") CounterpartyType.CUSTOMER.name else CounterpartyType.SUPPLIER.name
+            val existingParty = db.counterpartyDao().findByNameAndType(partyRef, expectedType)
+            resolvedPartyId = existingParty?.id ?: db.counterpartyDao().insert(
+                CounterpartyEntity(name = partyRef, type = expectedType)
+            )
+        }
+
         val linesSummary = if (req.lines.isNotEmpty()) {
             req.lines.joinToString(";") { "${it.sku}:${it.quantity}:${it.unitPriceOrCost}:${it.lineTotal}" }
         } else {
@@ -246,7 +643,7 @@ class ShopRepository(private val context: Context) {
             commandType = req.commandType,
             paymentMethod = req.paymentMethod,
             account = req.accountProvider,
-            reference = req.counterpartyRef,
+            reference = partyRef,
             posType = req.posType,
             principal = MoneyFormat.format(req.principalAmount),
             fee = MoneyFormat.format(req.feeCharged),
@@ -283,14 +680,15 @@ class ShopRepository(private val context: Context) {
                 paymentMethod = req.paymentMethod,
                 accountProvider = req.accountProvider,
                 paymentChannel = req.paymentChannel,
-                counterpartyRef = req.counterpartyRef,
+                counterpartyRef = partyRef,
+                counterpartyId = resolvedPartyId,
                 expenseCategory = req.expenseCategory,
                 description = req.description,
                 posType = req.posType,
                 principalAmount = req.principalAmount,
                 feeCharged = req.feeCharged,
                 providerCharge = req.providerCharge,
-                posResultStatus = if (req.commandType == "POS / Transfer") "Successful" else "",
+                posResultStatus = if (req.commandType == "POS / Transfer") PosResultStatus.SUCCESSFUL.label else "",
                 discountAmount = req.discountAmount,
                 totalAmount = req.totalAmount,
                 rawText = req.rawText,
@@ -447,8 +845,9 @@ class ShopRepository(private val context: Context) {
             "Tx ID", "Date", "Command Type", "SKU", "Product / Description",
             "Qty", "Unit", "Base Qty", "Stock Group", "Unit Price/Cost (₦)",
             "Total Amount (₦)", "Payment Method", "POS Type", "Principal (₦)",
-            "Fee Charged (₦)", "Provider Charge (₦)", "Account / Provider",
-            "Payment Channel", "Reference", "Created By", "Approved By", "Status", "Note", "Raw Text"
+            "Fee Charged (₦)", "Provider Charge (₦)", "POS Status", "Expense Category",
+            "Account / Provider", "Payment Channel", "Reference", "Created By",
+            "Approved By", "Status", "Note", "Raw Text"
         )
         val rows = mutableListOf(CsvUtils.toCsvRow(header))
         val items = db.transactionDao().getRecentWithLines(5000).reversed()
@@ -462,8 +861,8 @@ class ShopRepository(private val context: Context) {
                             "", "", "", "", "", MoneyFormat.format(tx.totalAmount),
                             tx.paymentMethod, tx.posType,
                             MoneyFormat.format(tx.principalAmount), MoneyFormat.format(tx.feeCharged),
-                            MoneyFormat.format(tx.providerCharge), tx.accountProvider,
-                            tx.paymentChannel, tx.counterpartyRef, tx.createdByName,
+                            MoneyFormat.format(tx.providerCharge), tx.posResultStatus, tx.expenseCategory,
+                            tx.accountProvider, tx.paymentChannel, tx.counterpartyRef, tx.createdByName,
                             tx.approvedByName, tx.status, tx.statusNote, tx.rawText
                         )
                     )
@@ -477,7 +876,7 @@ class ShopRepository(private val context: Context) {
                                 MoneyFormat.format(line.quantity), line.unitLabel,
                                 MoneyFormat.format(line.baseQty), line.stockGroupSku,
                                 MoneyFormat.format(line.unitPriceOrCost), MoneyFormat.format(line.lineTotal),
-                                tx.paymentMethod, "", "", "", "", tx.accountProvider,
+                                tx.paymentMethod, "", "", "", "", "", "", tx.accountProvider,
                                 tx.paymentChannel, tx.counterpartyRef, tx.createdByName,
                                 tx.approvedByName, tx.status, tx.statusNote, tx.rawText
                             )

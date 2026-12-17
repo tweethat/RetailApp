@@ -53,35 +53,49 @@
         android:textSize="13sp"
         android:paddingTop="4dp" />
 
-    <LinearLayout
+    <HorizontalScrollView
         android:id="@+id/txActionRow"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="horizontal"
+        android:scrollbars="none"
         android:paddingTop="6dp">
 
-        <Button
-            android:id="@+id/btnApproveTx"
+        <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="APPROVE"
-            android:textSize="11sp" />
+            android:orientation="horizontal">
 
-        <Button
-            android:id="@+id/btnDeclineTx"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:text="DECLINE"
-            android:textSize="11sp" />
+            <Button
+                android:id="@+id/btnInvoiceTx"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="PRINT / SHARE"
+                android:textSize="11sp" />
 
-        <Button
-            android:id="@+id/btnRefundTx"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:text="REFUND"
-            android:textSize="11sp" />
-    </LinearLayout>
+            <Button
+                android:id="@+id/btnApproveTx"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:text="APPROVE"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btnDeclineTx"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:text="DECLINE"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btnRefundTx"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:text="REFUND"
+                android:textSize="11sp" />
+        </LinearLayout>
+    </HorizontalScrollView>
 
 </LinearLayout>

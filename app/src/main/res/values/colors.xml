@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="brand_primary">#1565C0</color>
+    <color name="brand_primary_variant">#0D47A1</color>
+    <color name="brand_secondary">#00796B</color>
+    <color name="card_bg">#F4F6F8</color>
+    <color name="card_stroke">#D6DCE2</color>
+    <color name="badge_bg">#E3E8EE</color>
+    <color name="text_primary">#161B22</color>
+    <color name="text_secondary">#4E5968</color>
+    <color name="status_positive">#1B7A3D</color>
+    <color name="status_negative">#C62828</color>
+    <color name="status_warning">#B26A00</color>
+</resources>

@@ -23,7 +23,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
-            android:paddingBottom="10dp">
+            android:paddingBottom="4dp">
 
             <Button
                 android:id="@+id/btnSwitchStaff"
@@ -58,6 +58,39 @@
                 android:layout_weight="1"
                 android:layout_marginStart="4dp"
                 android:text="STAFF"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingBottom="10dp">
+
+            <Button
+                android:id="@+id/btnPosRecon"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="POS &amp; RECON"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btnSettlements"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="4dp"
+                android:text="CREDIT / SUPP"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btnFinance"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="4dp"
+                android:text="TOTAL VIEW"
                 android:textSize="11sp" />
         </LinearLayout>
 
@@ -116,6 +149,47 @@
             android:id="@+id/typeSpinner"
             android:layout_width="match_parent"
             android:layout_height="wrap_content" />
+
+        <LinearLayout
+            android:id="@+id/expenseCategoryRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone"
+            android:paddingTop="8dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Expense category"
+                android:textStyle="bold" />
+
+            <Spinner
+                android:id="@+id/expenseCategorySpinner"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/posFeeHintRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:background="@drawable/bg_card"
+            android:padding="8dp"
+            android:layout_marginTop="8dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/posFeeHintText"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp"
+                android:text="Suggested POS fee: —" />
+        </LinearLayout>
 
         <TextView
             android:layout_width="match_parent"
@@ -194,6 +268,30 @@
             android:id="@+id/paymentSpinner"
             android:layout_width="match_parent"
             android:layout_height="wrap_content" />
+
+        <LinearLayout
+            android:id="@+id/counterpartyRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone"
+            android:paddingTop="8dp">
+
+            <TextView
+                android:id="@+id/counterpartyLabel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Customer / Supplier"
+                android:textStyle="bold" />
+
+            <AutoCompleteTextView
+                android:id="@+id/counterpartySelector"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:hint="Select or type customer / supplier name"
+                android:inputType="textPersonName"
+                android:padding="10dp" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/parsed"

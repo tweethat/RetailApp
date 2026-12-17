@@ -36,6 +36,21 @@
             android:exported="false"
             android:label="Staff Profiles" />
 
+        <activity
+            android:name=".PosReconciliationActivity"
+            android:exported="false"
+            android:label="POS, Transfers &amp; Reconciliation" />
+
+        <activity
+            android:name=".SettlementsActivity"
+            android:exported="false"
+            android:label="Customers, Suppliers &amp; Settlements" />
+
+        <activity
+            android:name=".FinanceDashboardActivity"
+            android:exported="false"
+            android:label="Total View Financial Dashboard" />
+
     </application>
 
 </manifest>

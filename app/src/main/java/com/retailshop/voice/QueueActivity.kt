@@ -1,6 +1,8 @@
 package com.retailshop.voice
 
+import android.Manifest
 import android.app.AlertDialog
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -10,10 +12,12 @@ import android.widget.EditText
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.retailshop.voice.data.AuditLogEntity
+import com.retailshop.voice.data.InvoicePrinterAndSharer
 import com.retailshop.voice.data.SessionManager
 import com.retailshop.voice.data.ShopRepository
 import com.retailshop.voice.data.TransactionWithLines
@@ -35,6 +39,16 @@ class QueueActivity : AppCompatActivity() {
     private lateinit var repository: ShopRepository
     private var currentMode: String = "PENDING"
     private var pendingExportWindows: Boolean = true
+    private var shopName: String = "My Retail Shop"
+
+    private val btPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            Toast.makeText(
+                this,
+                if (granted) "Bluetooth permission granted. Tap PRINT / SHARE again." else "Bluetooth permission denied.",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
 
     private val exportDocumentLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri: Uri? ->
@@ -93,6 +107,7 @@ class QueueActivity : AppCompatActivity() {
         val canApprove = role.canApproveOrRefund()
 
         lifecycleScope.launch {
+            shopName = withContext(Dispatchers.IO) { repository.getShopSetup().businessName }
             if (currentMode == "AUDIT") {
                 val logs = withContext(Dispatchers.IO) { repository.getRecentAuditLogs() }
                 binding.queueHeader.text = "Audit History (${logs.size})"
@@ -111,7 +126,19 @@ class QueueActivity : AppCompatActivity() {
             }
             binding.queueHeader.text = "$currentMode Transactions (${list.size})"
             binding.emptyQueueText.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
-            binding.queueRecycler.adapter = TxAdapter(list, canApprove,
+            binding.queueRecycler.adapter = TxAdapter(
+                list,
+                canApprove,
+                onInvoice = { item ->
+                    val data = InvoicePrinterAndSharer.fromTransaction(shopName, item)
+                    InvoicePrinterAndSharer.showInvoiceDialog(this@QueueActivity, data) {
+                        if (ContextCompat.checkSelfPermission(this@QueueActivity, Manifest.permission.BLUETOOTH_CONNECT) !=
+                            PackageManager.PERMISSION_GRANTED
+                        ) {
+                            btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                        }
+                    }
+                },
                 onApprove = { txId ->
                     lifecycleScope.launch {
                         withContext(Dispatchers.IO) { repository.approveTransaction(staff, txId) }
@@ -153,6 +180,7 @@ class QueueActivity : AppCompatActivity() {
     private class TxAdapter(
         private val items: List<TransactionWithLines>,
         private val canApprove: Boolean,
+        private val onInvoice: (TransactionWithLines) -> Unit,
         private val onApprove: (Long) -> Unit,
         private val onDecline: (Long) -> Unit,
         private val onRefund: (Long) -> Unit
@@ -182,11 +210,13 @@ class QueueActivity : AppCompatActivity() {
             val noteLine = if (tx.statusNote.isNotBlank()) "\nNote: ${tx.statusNote}" else ""
             holder.b.txDetails.text = linesText + noteLine
 
-            holder.b.txActionRow.visibility = if (canApprove) View.VISIBLE else View.GONE
+            holder.b.txActionRow.visibility = View.VISIBLE
+            holder.b.btnInvoiceTx.visibility = View.VISIBLE
             holder.b.btnApproveTx.visibility = if (canApprove && tx.status == "Pending") View.VISIBLE else View.GONE
             holder.b.btnDeclineTx.visibility = if (canApprove && tx.status == "Pending") View.VISIBLE else View.GONE
             holder.b.btnRefundTx.visibility = if (canApprove && tx.status == "Approved") View.VISIBLE else View.GONE
 
+            holder.b.btnInvoiceTx.setOnClickListener { onInvoice(item) }
             holder.b.btnApproveTx.setOnClickListener { onApprove(tx.id) }
             holder.b.btnDeclineTx.setOnClickListener { onDecline(tx.id) }
             holder.b.btnRefundTx.setOnClickListener { onRefund(tx.id) }

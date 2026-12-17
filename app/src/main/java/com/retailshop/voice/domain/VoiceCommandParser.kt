@@ -16,6 +16,8 @@ class VoiceCommandParser(
             MultiLineParse(emptyList(), emptyList())
         }
 
+        val isMultiLine = multiParse.items.size >= 2
+
         val payment = if (type == "POS / Transfer") {
             when (detectPosType(originalText)) {
                 "Withdrawal", "Cash Deposit / Instant Transfer" -> "Cash"
@@ -25,28 +27,28 @@ class VoiceCommandParser(
             detectPayment(originalText)
         }
 
-        val suggestedProduct = if (type == "Sale" || type == "Purchase") {
+        val suggestedProduct = if (!isMultiLine && (type == "Sale" || type == "Purchase")) {
             if (multiParse.unresolvedChunks.isNotEmpty()) null
             else matcher.findProduct(text, products)
         } else {
             null
         }
 
-        val familyHint = if (suggestedProduct == null && (type == "Sale" || type == "Purchase")) {
+        val familyHint = if (!isMultiLine && suggestedProduct == null && (type == "Sale" || type == "Purchase")) {
             matcher.productFamilyHint(text)
         } else {
             ""
         }
 
-        val quantityText = if (type == "Sale" || type == "Purchase") {
+        val quantityText = if (!isMultiLine && (type == "Sale" || type == "Purchase")) {
             extractQuantity(text, suggestedProduct)
         } else {
             ""
         }
 
-        val explicitPriceOverride = type == "Sale" && extractNumberAfter(text, "price").isNotBlank()
+        val explicitPriceOverride = !isMultiLine && type == "Sale" && extractNumberAfter(text, "price").isNotBlank()
 
-        val spokenAmount = if (type == "POS / Transfer") {
+        val spokenAmount = if (type == "POS / Transfer" || isMultiLine) {
             ""
         } else {
             val labelled = extractNumberAfter(text, "amount", "price", "cost")
@@ -56,9 +58,10 @@ class VoiceCommandParser(
             } else ""
         }
 
-        val catalogueAmount = when (type) {
-            "Sale" -> suggestedProduct?.sellPrice.orEmpty()
-            "Purchase" -> suggestedProduct?.unitCost.orEmpty()
+        val catalogueAmount = when {
+            isMultiLine -> ""
+            type == "Sale" -> suggestedProduct?.sellPrice.orEmpty()
+            type == "Purchase" -> suggestedProduct?.unitCost.orEmpty()
             else -> ""
         }
 
@@ -89,16 +92,58 @@ class VoiceCommandParser(
         val unresolvedChunks: List<String>
     )
 
+    private fun protectProductAndPhrases(text: String): String {
+        return text
+            .replace(Regex("""\bbenson\s+and\s+hedges\b""", RegexOption.IGNORE_CASE), "benson & hedges")
+            .replace(Regex("""\bpepper\s+and\s+onion\b""", RegexOption.IGNORE_CASE), "pepper & onion")
+            .replace(Regex("""\bm\s+and\s+b\b""", RegexOption.IGNORE_CASE), "m & b")
+    }
+
+    private fun isModifierOnlyChunk(chunk: String): Boolean {
+        val norm = SpeechNormalizer.normalize(chunk)
+            .replace(Regex("""\b(via|by|with|on|to|for|paid|pay|using)\b"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        if (norm.isBlank()) return true
+        val modifierRegex = Regex(
+            """^(?:cash|bank|pos|credit|transfer|incoming transfer|outgoing transfer|card swipe|swipe|palmpay|palm pay|opay|o pay|kuda|warpspeed|moniepoint|discount\s+\d+(?:\.\d+)?|(?:customer|supplier|ref|reference)\s+.+)$"""
+        )
+        return modifierRegex.matches(norm)
+    }
+
     private fun parseMultipleProductLines(originalText: String, products: List<ShopProduct>): MultiLineParse {
-        val chunks = originalText
+        val protectedText = protectProductAndPhrases(originalText)
+        val rawChunks = protectedText
             .replace(Regex("""(?<!\d)\s*,\s*(?!\d)"""), " | ")
             .replace(Regex("""\s+\band\b\s+""", RegexOption.IGNORE_CASE), " | ")
             .split("|")
             .map { it.trim() }
-            .filter { it.isNotBlank() }
+            .filter { it.isNotBlank() && !isModifierOnlyChunk(it) }
 
-        if (chunks.size < 2) return MultiLineParse(emptyList(), emptyList())
+        if (rawChunks.size >= 2) {
+            return resolveChunks(rawChunks, products)
+        }
 
+        // Fallback for continuous speech without commas or "and" (e.g., "sell 2 coke 50cl 3 fanta 50cl")
+        val norm = SpeechNormalizer.normalize(protectedText)
+        val boundaryRegex = Regex(
+            """(?<=[a-z])\s+(?=(?:\d+|one|won|two|to|too|three|tree|four|for|five|six|seven|eight|ate|nine|ten|eleven|twelve|half)\s+(?!cl\b|ml\b|l\b|g\b|kg\b|in\b|for\b|naira\b|cash\b|bank\b|pos\b|credit\b|transfer\b)[a-z])"""
+        )
+        val autoChunks = norm.split(boundaryRegex)
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !isModifierOnlyChunk(it) }
+
+        if (autoChunks.size >= 2) {
+            val autoResult = resolveChunks(autoChunks, products)
+            if (autoResult.items.size >= 2 && autoResult.unresolvedChunks.isEmpty()) {
+                return autoResult
+            }
+        }
+
+        return MultiLineParse(emptyList(), emptyList())
+    }
+
+    private fun resolveChunks(chunks: List<String>, products: List<ShopProduct>): MultiLineParse {
         val found = mutableListOf<ParsedLineItem>()
         val unresolved = mutableListOf<String>()
         for (chunk in chunks) {
@@ -123,7 +168,7 @@ class VoiceCommandParser(
         }
 
         return if (found.size >= 2) MultiLineParse(found, unresolved)
-        else MultiLineParse(emptyList(), unresolved)
+        else MultiLineParse(emptyList(), emptyList())
     }
 
     fun detectSpokenUnit(segment: String): String {

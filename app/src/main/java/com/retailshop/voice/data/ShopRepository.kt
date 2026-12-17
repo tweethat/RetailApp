@@ -17,6 +17,7 @@ import com.retailshop.voice.domain.PosResultStatus
 import com.retailshop.voice.domain.ProviderOpening
 import com.retailshop.voice.domain.ReconciliationCheckResult
 import com.retailshop.voice.domain.SecurityUtils
+import com.retailshop.voice.domain.SettlementType
 import com.retailshop.voice.domain.SettlementSnapshot
 import com.retailshop.voice.domain.SetupSnapshot
 import com.retailshop.voice.domain.ShopProduct

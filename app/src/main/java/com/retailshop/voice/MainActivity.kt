@@ -20,6 +20,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import com.retailshop.voice.data.CounterpartyEntity
 import com.retailshop.voice.data.NewTransactionLineRequest
 import com.retailshop.voice.data.NewTransactionRequest
 import com.retailshop.voice.data.SaveTxResult
@@ -28,6 +29,8 @@ import com.retailshop.voice.data.ShopRepository
 import com.retailshop.voice.data.StaffProfileEntity
 import com.retailshop.voice.databinding.ActivityMainBinding
 import com.retailshop.voice.domain.ApprovalPolicy
+import com.retailshop.voice.domain.CounterpartyType
+import com.retailshop.voice.domain.ExpenseCategory
 import com.retailshop.voice.domain.MoneyFormat
 import com.retailshop.voice.domain.PackagingConversionResult
 import com.retailshop.voice.domain.PackagingConverter
@@ -42,7 +45,6 @@ import com.retailshop.voice.domain.WorkflowStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.time.LocalDate
 import java.util.Locale
 
 class MainActivity : AppCompatActivity(), RecognitionListener {
@@ -55,12 +57,15 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
     private val parser = VoiceCommandParser(matcher)
 
     private val products = mutableListOf<ShopProduct>()
+    private val customers = mutableListOf<CounterpartyEntity>()
+    private val suppliers = mutableListOf<CounterpartyEntity>()
     private var selectedProduct: ShopProduct? = null
     private var parsedLineItems: List<ParsedLineItem> = emptyList()
     private var unresolvedChunks: List<String> = emptyList()
 
     private var confirmedRequest: NewTransactionRequest? = null
     private var confirmedExpectedNormalTotal: Double = 0.0
+    private var lastSuggestedPosFee: Double? = null
 
     private var listeningForQuantity = false
     private var accumulatedVoiceText = ""
@@ -80,6 +85,7 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
 
         repository = ShopRepository(this)
         setupPaymentMethods()
+        setupExpenseCategories()
         setupProductSelector()
         setupSpeechRecognizer()
         setupConfirmationInvalidation()
@@ -89,7 +95,7 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
             val migrationReport = withContext(Dispatchers.IO) {
                 repository.initializeOfflineStore()
             }
-            reloadCatalogFromDb()
+            reloadCatalogAndParties()
             refreshPendingCount()
 
             if (migrationReport.importedTransactions > 0 || migrationReport.importedPendingProducts > 0) {
@@ -109,18 +115,25 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
         super.onResume()
         if (::repository.isInitialized) {
             lifecycleScope.launch {
-                reloadCatalogFromDb()
+                reloadCatalogAndParties()
                 refreshPendingCount()
                 applyRoleUi()
             }
         }
     }
 
-    private suspend fun reloadCatalogFromDb() {
+    private suspend fun reloadCatalogAndParties() {
         val loaded = withContext(Dispatchers.IO) { repository.getActiveCatalog() }
+        val loadedCustomers = withContext(Dispatchers.IO) { repository.getCounterparties(CounterpartyType.CUSTOMER) }
+        val loadedSuppliers = withContext(Dispatchers.IO) { repository.getCounterparties(CounterpartyType.SUPPLIER) }
         products.clear()
         products.addAll(loaded)
+        customers.clear()
+        customers.addAll(loadedCustomers)
+        suppliers.clear()
+        suppliers.addAll(loadedSuppliers)
         setProductSelectorChoices(products)
+        refreshCounterpartyChoices()
     }
 
     private suspend fun refreshPendingCount() {
@@ -140,15 +153,18 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
             binding.staffBanner.text = "Locked — Tap Switch Staff to sign in"
             binding.btnProducts.visibility = View.GONE
             binding.btnStaff.visibility = View.GONE
+            binding.btnFinance.visibility = View.GONE
             return
         }
 
         binding.staffBanner.text = "Signed in: ${staff.name} (${role.displayName})"
         binding.btnProducts.visibility = if (role.canManageSkusAndSuppliers()) View.VISIBLE else View.GONE
         binding.btnStaff.visibility = if (role.canManageStaff()) View.VISIBLE else View.GONE
+        binding.btnFinance.visibility = if (role.canApproveOrRefund()) View.VISIBLE else View.GONE
 
         setupTransactionTypes(role)
         updateProductDisplay()
+        updateContextualRows()
     }
 
     private fun setupButtons() {
@@ -173,6 +189,28 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
         binding.btnStaff.setOnClickListener {
             if (currentRole()?.canManageStaff() == true) {
                 startActivity(Intent(this, StaffActivity::class.java))
+            }
+        }
+
+        binding.btnPosRecon.setOnClickListener {
+            if (SessionManager.currentStaff == null) {
+                showStaffLoginDialog(cancelable = false)
+                return@setOnClickListener
+            }
+            startActivity(Intent(this, PosReconciliationActivity::class.java))
+        }
+
+        binding.btnSettlements.setOnClickListener {
+            if (SessionManager.currentStaff == null) {
+                showStaffLoginDialog(cancelable = false)
+                return@setOnClickListener
+            }
+            startActivity(Intent(this, SettlementsActivity::class.java))
+        }
+
+        binding.btnFinance.setOnClickListener {
+            if (currentRole()?.canApproveOrRefund() == true) {
+                startActivity(Intent(this, FinanceDashboardActivity::class.java))
             }
         }
 
@@ -311,6 +349,41 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
         )
     }
 
+    private fun setupExpenseCategories() {
+        binding.expenseCategorySpinner.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            ExpenseCategory.labels()
+        )
+    }
+
+    private fun refreshCounterpartyChoices() {
+        val type = binding.typeSpinner.selectedItem?.toString() ?: "Sale"
+        val list = if (type == "Purchase") suppliers else customers
+        val names = list.map { it.name }
+        binding.counterpartySelector.threshold = 0
+        binding.counterpartySelector.setAdapter(
+            ArrayAdapter(this, android.R.layout.simple_dropdown_item_1line, names)
+        )
+        binding.counterpartySelector.setOnClickListener { binding.counterpartySelector.showDropDown() }
+    }
+
+    private fun updateContextualRows() {
+        val type = binding.typeSpinner.selectedItem?.toString() ?: "Sale"
+        val payment = binding.paymentSpinner.selectedItem?.toString() ?: "Cash"
+
+        binding.expenseCategoryRow.visibility = if (type == "Expense") View.VISIBLE else View.GONE
+        binding.posFeeHintRow.visibility = if (type == "POS / Transfer") View.VISIBLE else View.GONE
+
+        val showParty = type == "Purchase" || (type == "Sale" && payment == "Credit")
+        binding.counterpartyRow.visibility = if (showParty) View.VISIBLE else View.GONE
+        binding.counterpartyLabel.text = when {
+            type == "Purchase" -> "Supplier (required for Credit purchase)"
+            else -> "Customer / Debtor (required for Credit sale)"
+        }
+        refreshCounterpartyChoices()
+    }
+
     private fun setProductSelectorChoices(candidates: List<ShopProduct>) {
         val productNames = candidates.map { productDisplayName(it) }
         binding.productSelector.setAdapter(
@@ -374,19 +447,22 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
         binding.quantityInput.addTextChangedListener(watcher)
         binding.discountInput.addTextChangedListener(watcher)
         binding.amountInput.addTextChangedListener(amountWatcher)
+        binding.counterpartySelector.addTextChangedListener(watcher)
 
-        fun invalidatingSpinnerListener(): AdapterView.OnItemSelectedListener {
+        fun invalidatingSpinnerListener(onChanged: (() -> Unit)? = null): AdapterView.OnItemSelectedListener {
             return object : AdapterView.OnItemSelectedListener {
                 private var firstSelection = true
                 override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    onChanged?.invoke()
                     if (firstSelection) firstSelection = false
                     else invalidateConfirmationAfterManualEdit()
                 }
                 override fun onNothingSelected(parent: AdapterView<*>?) {}
             }
         }
-        binding.paymentSpinner.onItemSelectedListener = invalidatingSpinnerListener()
-        binding.typeSpinner.onItemSelectedListener = invalidatingSpinnerListener()
+        binding.paymentSpinner.onItemSelectedListener = invalidatingSpinnerListener { updateContextualRows() }
+        binding.typeSpinner.onItemSelectedListener = invalidatingSpinnerListener { updateContextualRows() }
+        binding.expenseCategorySpinner.onItemSelectedListener = invalidatingSpinnerListener()
     }
 
     private fun setupSpeechRecognizer() {
@@ -435,6 +511,11 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
 
         selectSpinnerValue(binding.typeSpinner, result.commandType)
         selectSpinnerValue(binding.paymentSpinner, result.paymentMethod)
+        selectSpinnerValue(binding.expenseCategorySpinner, result.expenseCategory)
+        if (result.reference.isNotBlank()) {
+            binding.counterpartySelector.setText(result.reference, false)
+        }
+        updateContextualRows()
 
         if (result.singleProduct != null) {
             selectedProduct = result.singleProduct
@@ -455,7 +536,7 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
             }
 
             binding.productMatch.text = when (result.commandType) {
-                "Expense" -> "Expense — no stock SKU required."
+                "Expense" -> "Expense (${result.expenseCategory}) — no stock SKU required."
                 "POS / Transfer" -> "POS / Transfer — no stock SKU required."
                 else -> when {
                     unresolvedChunks.isNotEmpty() ->
@@ -471,18 +552,37 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
         binding.amountInput.setText(result.amountText)
         binding.discountInput.setText("")
 
+        if (result.commandType == "POS / Transfer") {
+            val principalVal = result.principal.replace(",", "").toDoubleOrNull() ?: 0.0
+            lifecycleScope.launch {
+                val suggested = withContext(Dispatchers.IO) {
+                    repository.lookupSuggestedPosFee(result.posType, principalVal)
+                }
+                lastSuggestedPosFee = suggested
+                binding.posFeeHintText.text = if (suggested != null) {
+                    "Fee-Band Suggestion (${result.posType}, ₦${MoneyFormat.format(principalVal)}): ₦${MoneyFormat.format(suggested)}"
+                } else {
+                    "Fee-Band Suggestion: No matching band"
+                }
+                binding.parsed.text = buildSingleReviewText(suggested)
+            }
+        } else {
+            lastSuggestedPosFee = null
+        }
+
         binding.parsed.text = if (parsedLineItems.size >= 2) {
             buildMultiLineReview(
                 result.commandType, parsedLineItems,
                 binding.paymentSpinner.selectedItem.toString(),
-                result.account, result.paymentChannel, result.reference
+                result.account, result.paymentChannel,
+                binding.counterpartySelector.text.toString().ifBlank { result.reference }
             )
         } else {
-            buildSingleReviewText()
+            buildSingleReviewText(lastSuggestedPosFee)
         }
 
         binding.status.text = when (result.commandType) {
-            "Expense" -> "Expense captured. Check description and amount before confirming."
+            "Expense" -> "Expense captured (${result.expenseCategory}). Check description and amount before confirming."
             "POS / Transfer" -> "POS / Transfer captured. Check type, principal, fee & account."
             else -> when {
                 parsedLineItems.size >= 2 -> "${parsedLineItems.size} product lines captured. Review before confirming."
@@ -508,10 +608,23 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
             detectedChannel.isBlank() && payment == "Bank/POS" && account.isNotBlank() &&
             (type == "Purchase" || type == "Expense")
         ) "Outgoing Transfer" else detectedChannel
-        val reference = parser.extractReference(speech)
+
+        val partyText = binding.counterpartySelector.text.toString().trim()
+        val reference = partyText.ifBlank { parser.extractReference(speech) }
+        val matchedPartyId = when (type) {
+            "Purchase" -> suppliers.firstOrNull { it.name.equals(reference, ignoreCase = true) }?.id
+            "Sale" -> customers.firstOrNull { it.name.equals(reference, ignoreCase = true) }?.id
+            else -> null
+        }
 
         if (!role.canRecordPurchaseOrExpense() && (type == "Purchase" || type == "Expense")) {
             binding.status.text = "NOT CONFIRMED: $type requires Admin or Supervisor profile."
+            return
+        }
+
+        if ((type == "Sale" || type == "Purchase") && payment == "Credit" && reference.isBlank()) {
+            val needed = if (type == "Sale") "Customer" else "Supplier"
+            binding.status.text = "NOT CONFIRMED: $needed name is required for Credit $type."
             return
         }
 
@@ -573,6 +686,7 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
                     accountProvider = account,
                     paymentChannel = channel,
                     counterpartyRef = reference,
+                    counterpartyId = matchedPartyId,
                     description = "${builtLines.size} items",
                     discountAmount = explicitDiscount,
                     totalAmount = netTotal,
@@ -633,6 +747,7 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
                     accountProvider = account,
                     paymentChannel = channel,
                     counterpartyRef = reference,
+                    counterpartyId = matchedPartyId,
                     description = product.name,
                     discountAmount = totalDiscount,
                     totalAmount = netTotal,
@@ -660,6 +775,8 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
                     binding.status.text = "NOT CONFIRMED: Expense description and amount are required."
                     return
                 }
+                val category = binding.expenseCategorySpinner.selectedItem?.toString()
+                    ?: ExpenseCategory.MISCELLANEOUS.label
                 expectedNormalTotal = amt
                 req = NewTransactionRequest(
                     commandType = type,
@@ -667,7 +784,7 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
                     accountProvider = account,
                     paymentChannel = channel,
                     counterpartyRef = reference,
-                    expenseCategory = "Miscellaneous",
+                    expenseCategory = category,
                     description = desc,
                     totalAmount = MoneyFormat.round2(amt),
                     rawText = speech
@@ -677,7 +794,8 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
             else -> {
                 val posType = parser.detectPosType(speech)
                 val principal = parser.extractPosPrincipal(speech).replace(",", "").toDoubleOrNull() ?: 0.0
-                val fee = parser.extractPosFee(speech).replace(",", "").toDoubleOrNull() ?: 0.0
+                val spokenFee = parser.extractPosFee(speech).replace(",", "").toDoubleOrNull()
+                val fee = spokenFee ?: lastSuggestedPosFee ?: 0.0
                 val providerCharge = parser.extractProviderCharge(speech).replace(",", "").toDoubleOrNull() ?: 0.0
                 if (posType.isBlank() || principal <= 0.0 || account.isBlank() || channel.isBlank()) {
                     binding.status.text = "NOT CONFIRMED: POS type, principal, account/provider & channel required."
@@ -716,7 +834,7 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
         val reviewBody = if (parsedLineItems.size >= 2) {
             buildMultiLineReview(type, parsedLineItems, payment, account, channel, reference)
         } else {
-            buildSingleReviewText()
+            buildSingleReviewText(lastSuggestedPosFee)
         }
 
         val approvalNote = if (decision.requiresSupervisorApproval) {
@@ -843,6 +961,7 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
                         .show()
                 }
                 is SaveTxResult.Saved -> {
+                    reloadCatalogAndParties()
                     refreshPendingCount()
                     resetCurrentCommand()
                     binding.status.text = if (result.status == WorkflowStatus.PENDING) {
@@ -904,35 +1023,45 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
             Discount: ₦${MoneyFormat.format(discount)}
             GRAND TOTAL: ₦${MoneyFormat.format(net)}
             Payment: $payment | Account: ${account.ifBlank { "n/a" }} | Channel: ${channel.ifBlank { "n/a" }}
-            Ref: ${reference.ifBlank { "n/a" }}
+            Party/Ref: ${reference.ifBlank { "n/a" }}
         """.trimIndent()
     }
 
-    private fun buildSingleReviewText(): String {
+    private fun buildSingleReviewText(suggestedPosFee: Double? = null): String {
         val type = binding.typeSpinner.selectedItem?.toString() ?: "Sale"
         val product = selectedProduct
         val speech = binding.raw.text.toString()
         val payment = binding.paymentSpinner.selectedItem?.toString() ?: "Cash"
         val account = parser.detectAccount(speech)
         val channel = parser.detectPaymentChannel(speech, products)
+        val partyRef = binding.counterpartySelector.text.toString().trim().ifBlank { parser.extractReference(speech) }
 
         return when (type) {
             "Expense" -> """
                 REVIEW EXPENSE
+                Category: ${binding.expenseCategorySpinner.selectedItem ?: ExpenseCategory.MISCELLANEOUS.label}
                 Description: ${parser.extractExpenseDescription(speech).ifBlank { "NOT CAPTURED" }}
                 Amount: ₦${binding.amountInput.text}
                 Payment: $payment | Account: ${account.ifBlank { "n/a" }}
             """.trimIndent()
 
-            "POS / Transfer" -> """
-                REVIEW POS / TRANSFER
-                Transaction: ${parser.detectPosType(speech).ifBlank { "NOT CAPTURED" }}
-                Principal: ₦${parser.extractPosPrincipal(speech).ifBlank { "NOT CAPTURED" }}
-                Fee Charged: ₦${parser.extractPosFee(speech).ifBlank { "0" }}
-                Provider Charge: ₦${parser.extractProviderCharge(speech).ifBlank { "0" }}
-                Account: ${account.ifBlank { "NOT CAPTURED" }}
-                Channel: ${channel.ifBlank { "NOT CAPTURED" }}
-            """.trimIndent()
+            "POS / Transfer" -> {
+                val spokenFee = parser.extractPosFee(speech)
+                val feeDisplay = when {
+                    spokenFee.isNotBlank() -> spokenFee
+                    suggestedPosFee != null -> "${MoneyFormat.format(suggestedPosFee)} (Fee-Band)"
+                    else -> "0"
+                }
+                """
+                    REVIEW POS / TRANSFER
+                    Transaction: ${parser.detectPosType(speech).ifBlank { "NOT CAPTURED" }}
+                    Principal: ₦${parser.extractPosPrincipal(speech).ifBlank { "NOT CAPTURED" }}
+                    Fee Charged: ₦$feeDisplay
+                    Provider Charge: ₦${parser.extractProviderCharge(speech).ifBlank { "0" }}
+                    Account: ${account.ifBlank { "NOT CAPTURED" }}
+                    Channel: ${channel.ifBlank { "NOT CAPTURED" }}
+                """.trimIndent()
+            }
 
             else -> {
                 val qty = binding.quantityInput.text.toString().replace(",", "").toDoubleOrNull() ?: 0.0
@@ -949,6 +1078,7 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
                     Unit Price/Cost: ₦${binding.amountInput.text} | Discount: ₦${MoneyFormat.format(discount)}
                     Total: ₦${MoneyFormat.format(net)}
                     Payment: $payment | Account: ${account.ifBlank { "n/a" }} | Channel: ${channel.ifBlank { "n/a" }}
+                    Party/Ref: ${partyRef.ifBlank { "n/a" }}
                 """.trimIndent()
             }
         }
@@ -976,6 +1106,7 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
         accumulatedVoiceText = ""
         explicitSalePriceOverride = false
         listeningForQuantity = false
+        lastSuggestedPosFee = null
 
         binding.raw.setText("")
         binding.parsed.text = ""
@@ -985,8 +1116,12 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
         binding.quantityInput.setText("")
         binding.amountInput.setText("")
         binding.discountInput.setText("")
+        binding.counterpartySelector.setText("", false)
+        binding.posFeeHintText.text = "Suggested POS fee: —"
         selectSpinnerValue(binding.typeSpinner, "Sale")
         selectSpinnerValue(binding.paymentSpinner, "Cash")
+        selectSpinnerValue(binding.expenseCategorySpinner, ExpenseCategory.MISCELLANEOUS.label)
+        updateContextualRows()
         suppressConfirmationInvalidation = false
     }
 
@@ -1003,7 +1138,7 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
             }
             if (qty.isNotBlank()) {
                 binding.quantityInput.setText(qty)
-                binding.parsed.text = buildSingleReviewText()
+                binding.parsed.text = buildSingleReviewText(lastSuggestedPosFee)
                 binding.status.text = "Quantity heard as \"$heard\" → $qty."
             } else {
                 binding.status.text = "Quantity not understood: \"${alternatives.firstOrNull().orEmpty()}\""

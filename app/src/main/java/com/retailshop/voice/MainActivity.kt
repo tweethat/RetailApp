@@ -11,11 +11,15 @@ import android.speech.SpeechRecognizer
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.view.Gravity
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
+import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -34,7 +38,6 @@ import com.retailshop.voice.domain.ExpenseCategory
 import com.retailshop.voice.domain.MoneyFormat
 import com.retailshop.voice.domain.PackagingConversionResult
 import com.retailshop.voice.domain.PackagingConverter
-import com.retailshop.voice.domain.ParsedLineItem
 import com.retailshop.voice.domain.ProductMatcher
 import com.retailshop.voice.domain.PromoEngine
 import com.retailshop.voice.domain.ShopProduct
@@ -49,6 +52,13 @@ import java.util.Locale
 
 class MainActivity : AppCompatActivity(), RecognitionListener {
 
+    private data class CartLineItem(
+        val product: ShopProduct,
+        val quantity: Double,
+        val spokenUnit: String = "",
+        val explicitUnitOverride: Double? = null
+    )
+
     private lateinit var binding: ActivityMainBinding
     private lateinit var repository: ShopRepository
     private lateinit var recognizer: SpeechRecognizer
@@ -59,8 +69,9 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
     private val products = mutableListOf<ShopProduct>()
     private val customers = mutableListOf<CounterpartyEntity>()
     private val suppliers = mutableListOf<CounterpartyEntity>()
+    private val orderLines = mutableListOf<CartLineItem>()
+
     private var selectedProduct: ShopProduct? = null
-    private var parsedLineItems: List<ParsedLineItem> = emptyList()
     private var unresolvedChunks: List<String> = emptyList()
 
     private var confirmedRequest: NewTransactionRequest? = null
@@ -87,6 +98,7 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
         setupPaymentMethods()
         setupExpenseCategories()
         setupProductSelector()
+        setupCounterpartySelector()
         setupSpeechRecognizer()
         setupConfirmationInvalidation()
         setupButtons()
@@ -165,6 +177,7 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
         setupTransactionTypes(role)
         updateProductDisplay()
         updateContextualRows()
+        renderOrderLines()
     }
 
     private fun setupButtons() {
@@ -214,6 +227,21 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
             }
         }
 
+        binding.btnPickCounterparty.setOnClickListener {
+            showCounterpartyPickerDialog()
+        }
+
+        binding.btnAddLine.setOnClickListener {
+            addCurrentItemToOrderLines()
+        }
+
+        binding.btnClearCart.setOnClickListener {
+            clearConfirmation()
+            orderLines.clear()
+            renderOrderLines()
+            refreshReviewPreview()
+        }
+
         binding.speakQuantity.setOnClickListener {
             clearConfirmation()
             listeningForQuantity = true
@@ -246,6 +274,222 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
 
         binding.save.setOnClickListener {
             saveConfirmedTransaction()
+        }
+    }
+
+    private fun setupCounterpartySelector() {
+        binding.counterpartySelector.threshold = 1
+        binding.counterpartySelector.setOnClickListener {
+            if (binding.counterpartySelector.adapter?.count ?: 0 > 0) {
+                binding.counterpartySelector.showDropDown()
+            }
+        }
+        binding.counterpartySelector.setOnFocusChangeListener { _, hasFocus ->
+            if (hasFocus && (binding.counterpartySelector.adapter?.count ?: 0) > 0) {
+                binding.counterpartySelector.showDropDown()
+            }
+        }
+    }
+
+    private fun showCounterpartyPickerDialog() {
+        val type = binding.typeSpinner.selectedItem?.toString() ?: "Sale"
+        val isPurchase = type == "Purchase"
+        val partyList = if (isPurchase) suppliers else customers
+        val partyType = if (isPurchase) CounterpartyType.SUPPLIER else CounterpartyType.CUSTOMER
+        val title = if (isPurchase) "Select Supplier" else "Select Customer"
+
+        val items = mutableListOf<String>()
+        items.addAll(partyList.map { p ->
+            if (p.phone.isNotBlank()) "${p.name} (${p.phone})" else p.name
+        })
+        val addNewIndex = items.size
+        items.add("+ Add New ${if (isPurchase) "Supplier" else "Customer"}")
+        val clearIndex = items.size
+        items.add("Clear Selection")
+
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setItems(items.toTypedArray()) { _, which ->
+                when (which) {
+                    addNewIndex -> showQuickAddPartyDialog(partyType)
+                    clearIndex -> {
+                        binding.counterpartySelector.setText("", false)
+                        invalidateConfirmationAfterManualEdit()
+                        refreshReviewPreview()
+                    }
+                    else -> {
+                        val chosen = partyList[which]
+                        binding.counterpartySelector.setText(chosen.name, false)
+                        invalidateConfirmationAfterManualEdit()
+                        refreshReviewPreview()
+                    }
+                }
+            }
+            .setNegativeButton("CANCEL", null)
+            .show()
+    }
+
+    private fun showQuickAddPartyDialog(partyType: CounterpartyType) {
+        val actor = SessionManager.currentStaff ?: return
+        val label = if (partyType == CounterpartyType.SUPPLIER) "Supplier" else "Customer"
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(36, 16, 36, 8)
+        }
+        val nameIn = EditText(this).apply { hint = "$label Name" }
+        val phoneIn = EditText(this).apply {
+            hint = "Phone (optional)"
+            inputType = InputType.TYPE_CLASS_PHONE
+        }
+        layout.addView(nameIn)
+        layout.addView(phoneIn)
+
+        AlertDialog.Builder(this)
+            .setTitle("New $label")
+            .setView(layout)
+            .setPositiveButton("SAVE") { _, _ ->
+                val name = nameIn.text.toString().trim()
+                if (name.isBlank()) {
+                    Toast.makeText(this, "Name is required.", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                lifecycleScope.launch {
+                    withContext(Dispatchers.IO) {
+                        repository.saveCounterparty(
+                            actor,
+                            CounterpartyEntity(
+                                name = name,
+                                type = partyType.name,
+                                phone = phoneIn.text.toString().trim()
+                            )
+                        )
+                    }
+                    reloadCatalogAndParties()
+                    binding.counterpartySelector.setText(name, false)
+                    invalidateConfirmationAfterManualEdit()
+                    refreshReviewPreview()
+                }
+            }
+            .setNegativeButton("CANCEL", null)
+            .show()
+    }
+
+    private fun addCurrentItemToOrderLines() {
+        val type = binding.typeSpinner.selectedItem?.toString() ?: "Sale"
+        if (type != "Sale" && type != "Purchase") return
+
+        val product = selectedProduct ?: run {
+            binding.status.text = "Select a product first, then tap + ADD ITEM TO ORDER."
+            return
+        }
+        val qty = binding.quantityInput.text.toString().trim().replace(",", "").toDoubleOrNull()
+        if (qty == null || qty <= 0.0) {
+            binding.status.text = "Enter a valid quantity before adding to order."
+            return
+        }
+        val typedAmt = binding.amountInput.text.toString().trim().replace(",", "").toDoubleOrNull()
+        val spokenUnit = parser.detectSpokenUnit(binding.raw.text.toString())
+        val conv = PackagingConverter.resolve(product, qty, spokenUnit, type, typedAmt)
+        if (conv is PackagingConversionResult.Blocked) {
+            binding.status.text = conv.reason
+            return
+        }
+
+        val overridePrice = if (explicitSalePriceOverride && typedAmt != null && typedAmt > 0.0) {
+            typedAmt
+        } else if (type == "Purchase" && typedAmt != null && typedAmt > 0.0 && spokenUnit.isBlank()) {
+            typedAmt
+        } else {
+            null
+        }
+
+        orderLines.add(
+            CartLineItem(
+                product = product,
+                quantity = qty,
+                spokenUnit = spokenUnit,
+                explicitUnitOverride = overridePrice
+            )
+        )
+
+        suppressConfirmationInvalidation = true
+        selectedProduct = null
+        explicitSalePriceOverride = false
+        binding.productSelector.setText("", false)
+        binding.productMatch.text = "${orderLines.size} item(s) in order. Pick next product or tap CONFIRM."
+        binding.quantityInput.setText("")
+        binding.amountInput.setText("")
+        suppressConfirmationInvalidation = false
+
+        clearConfirmation()
+        renderOrderLines()
+        refreshReviewPreview()
+    }
+
+    private fun renderOrderLines() {
+        val type = binding.typeSpinner.selectedItem?.toString() ?: "Sale"
+        val isStockOrder = type == "Sale" || type == "Purchase"
+        binding.orderCartSection.visibility = if (isStockOrder) View.VISIBLE else View.GONE
+
+        if (!isStockOrder || orderLines.isEmpty()) {
+            binding.orderLinesContainer.visibility = View.GONE
+            binding.orderLinesContainer.removeAllViews()
+            binding.btnClearCart.visibility = View.GONE
+            return
+        }
+
+        binding.btnClearCart.visibility = View.VISIBLE
+        binding.orderLinesContainer.visibility = View.VISIBLE
+        binding.orderLinesContainer.removeAllViews()
+
+        orderLines.forEachIndexed { index, item ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.bg_card)
+                setPadding(20, 12, 12, 12)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = 8 }
+            }
+
+            val linePriceStr = when (val conv = PackagingConverter.resolve(
+                item.product, item.quantity, item.spokenUnit, type, item.explicitUnitOverride
+            )) {
+                is PackagingConversionResult.Blocked -> conv.reason
+                is PackagingConversionResult.Converted -> {
+                    val total = if (type == "Sale" && item.explicitUnitOverride == null && item.spokenUnit.isBlank()) {
+                        PromoEngine.promotionTotal(item.product, item.quantity)
+                            ?: MoneyFormat.round2(item.quantity * conv.unitPriceOrCost)
+                    } else {
+                        MoneyFormat.round2(item.quantity * conv.unitPriceOrCost)
+                    }
+                    "₦${MoneyFormat.format(total)} (${conv.note})"
+                }
+            }
+
+            val label = TextView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                text = "${index + 1}. ${item.product.name} ${item.product.size}\n   $linePriceStr"
+                textSize = 13f
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+            }
+            val removeBtn = Button(this).apply {
+                text = "✕"
+                textSize = 12f
+                minWidth = 0
+                minimumWidth = 0
+                setOnClickListener {
+                    orderLines.removeAt(index)
+                    clearConfirmation()
+                    renderOrderLines()
+                    refreshReviewPreview()
+                }
+            }
+            row.addView(label)
+            row.addView(removeBtn)
+            binding.orderLinesContainer.addView(row)
         }
     }
 
@@ -361,11 +605,9 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
         val type = binding.typeSpinner.selectedItem?.toString() ?: "Sale"
         val list = if (type == "Purchase") suppliers else customers
         val names = list.map { it.name }
-        binding.counterpartySelector.threshold = 0
         binding.counterpartySelector.setAdapter(
             ArrayAdapter(this, android.R.layout.simple_dropdown_item_1line, names)
         )
-        binding.counterpartySelector.setOnClickListener { binding.counterpartySelector.showDropDown() }
     }
 
     private fun updateContextualRows() {
@@ -375,13 +617,16 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
         binding.expenseCategoryRow.visibility = if (type == "Expense") View.VISIBLE else View.GONE
         binding.posFeeHintRow.visibility = if (type == "POS / Transfer") View.VISIBLE else View.GONE
 
-        val showParty = type == "Purchase" || (type == "Sale" && payment == "Credit")
+        val showParty = type == "Purchase" || type == "Sale"
         binding.counterpartyRow.visibility = if (showParty) View.VISIBLE else View.GONE
         binding.counterpartyLabel.text = when {
-            type == "Purchase" -> "Supplier (required for Credit purchase)"
-            else -> "Customer / Debtor (required for Credit sale)"
+            type == "Purchase" && payment == "Credit" -> "Supplier (required for Credit purchase)"
+            type == "Purchase" -> "Supplier / Party Ref (optional)"
+            payment == "Credit" -> "Customer / Debtor (required for Credit sale)"
+            else -> "Customer / Party Ref (optional)"
         }
         refreshCounterpartyChoices()
+        renderOrderLines()
     }
 
     private fun setProductSelectorChoices(candidates: List<ShopProduct>) {
@@ -410,10 +655,12 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
             if (!defaultAmt.isNullOrBlank() && defaultAmt != "0") {
                 binding.amountInput.setText(defaultAmt)
             }
+            explicitSalePriceOverride = false
             suppressConfirmationInvalidation = false
 
             updateProductDisplay()
             clearConfirmation()
+            refreshReviewPreview()
             if (hadConfirm) {
                 binding.status.text = "CHANGED AFTER CONFIRMATION: Review and confirm again."
             }
@@ -431,15 +678,21 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
         val watcher = object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                invalidateConfirmationAfterManualEdit()
+                if (!suppressConfirmationInvalidation) {
+                    invalidateConfirmationAfterManualEdit()
+                    refreshReviewPreview()
+                }
             }
             override fun afterTextChanged(s: Editable?) {}
         }
         val amountWatcher = object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                if (!suppressConfirmationInvalidation) explicitSalePriceOverride = true
-                invalidateConfirmationAfterManualEdit()
+                if (!suppressConfirmationInvalidation) {
+                    explicitSalePriceOverride = true
+                    invalidateConfirmationAfterManualEdit()
+                    refreshReviewPreview()
+                }
             }
             override fun afterTextChanged(s: Editable?) {}
         }
@@ -455,7 +708,10 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
                 override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                     onChanged?.invoke()
                     if (firstSelection) firstSelection = false
-                    else invalidateConfirmationAfterManualEdit()
+                    else {
+                        invalidateConfirmationAfterManualEdit()
+                        refreshReviewPreview()
+                    }
                 }
                 override fun onNothingSelected(parent: AdapterView<*>?) {}
             }
@@ -498,8 +754,15 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
 
         val result = parser.parse(originalText, products)
         explicitSalePriceOverride = result.explicitUnitPriceOverride
-        parsedLineItems = result.lineItems
         unresolvedChunks = result.unresolvedChunks
+
+        orderLines.clear()
+        for (line in result.lineItems) {
+            val qty = line.quantity.replace(",", "").toDoubleOrNull() ?: 0.0
+            if (qty > 0.0) {
+                orderLines.add(CartLineItem(line.product, qty, line.spokenUnit, null))
+            }
+        }
 
         if (!role.canRecordPurchaseOrExpense() &&
             (result.commandType == "Purchase" || result.commandType == "Expense")
@@ -517,10 +780,22 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
         }
         updateContextualRows()
 
-        if (result.singleProduct != null) {
+        if (orderLines.isNotEmpty()) {
+            selectedProduct = null
+            binding.productSelector.setText("", false)
+            binding.quantityInput.setText("")
+            binding.amountInput.setText("")
+            binding.productMatch.text = if (unresolvedChunks.isNotEmpty()) {
+                "${orderLines.size} items added. ⚠ Unresolved: ${unresolvedChunks.joinToString(" | ")}"
+            } else {
+                "${orderLines.size} items added to order. Pick another item + ADD ITEM or tap CONFIRM."
+            }
+        } else if (result.singleProduct != null) {
             selectedProduct = result.singleProduct
             binding.productSelector.setText(productDisplayName(result.singleProduct), false)
             updateProductDisplay()
+            binding.quantityInput.setText(result.quantityText)
+            binding.amountInput.setText(result.amountText)
         } else {
             selectedProduct = null
             if (result.familyHint.isNotBlank()) {
@@ -546,11 +821,12 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
                     else -> "⚠ Product unclear — search and select the correct product."
                 }
             }
+            binding.quantityInput.setText(result.quantityText)
+            binding.amountInput.setText(result.amountText)
         }
 
-        binding.quantityInput.setText(result.quantityText)
-        binding.amountInput.setText(result.amountText)
         binding.discountInput.setText("")
+        renderOrderLines()
 
         if (result.commandType == "POS / Transfer") {
             val principalVal = result.principal.replace(",", "").toDoubleOrNull() ?: 0.0
@@ -564,33 +840,40 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
                 } else {
                     "Fee-Band Suggestion: No matching band"
                 }
-                binding.parsed.text = buildSingleReviewText(suggested)
+                refreshReviewPreview()
             }
         } else {
             lastSuggestedPosFee = null
-        }
-
-        binding.parsed.text = if (parsedLineItems.size >= 2) {
-            buildMultiLineReview(
-                result.commandType, parsedLineItems,
-                binding.paymentSpinner.selectedItem.toString(),
-                result.account, result.paymentChannel,
-                binding.counterpartySelector.text.toString().ifBlank { result.reference }
-            )
-        } else {
-            buildSingleReviewText(lastSuggestedPosFee)
+            refreshReviewPreview()
         }
 
         binding.status.text = when (result.commandType) {
             "Expense" -> "Expense captured (${result.expenseCategory}). Check description and amount before confirming."
             "POS / Transfer" -> "POS / Transfer captured. Check type, principal, fee & account."
             else -> when {
-                parsedLineItems.size >= 2 -> "${parsedLineItems.size} product lines captured. Review before confirming."
+                orderLines.isNotEmpty() -> "${orderLines.size} product lines in order. Review before confirming."
                 result.singleProduct != null -> "Catalogue match found. Check quantity before confirming."
                 else -> "No safe catalogue match. Select product manually."
             }
         }
         suppressConfirmationInvalidation = false
+    }
+
+    private fun buildEffectiveOrderLines(type: String): List<CartLineItem> {
+        val combined = orderLines.toMutableList()
+        val pendingProduct = selectedProduct
+        val pendingQty = binding.quantityInput.text.toString().trim().replace(",", "").toDoubleOrNull()
+        if (pendingProduct != null && pendingQty != null && pendingQty > 0.0) {
+            val typedAmt = binding.amountInput.text.toString().trim().replace(",", "").toDoubleOrNull()
+            val spokenUnit = parser.detectSpokenUnit(binding.raw.text.toString())
+            val override = if (explicitSalePriceOverride && typedAmt != null && typedAmt > 0.0) {
+                typedAmt
+            } else if (type == "Purchase" && typedAmt != null && typedAmt > 0.0 && spokenUnit.isBlank()) {
+                typedAmt
+            } else null
+            combined.add(CartLineItem(pendingProduct, pendingQty, spokenUnit, override))
+        }
+        return combined
     }
 
     private fun confirmTransaction() {
@@ -641,130 +924,92 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
         var expectedNormalTotal = 0.0
 
         when {
-            (type == "Sale" || type == "Purchase") && parsedLineItems.size >= 2 -> {
-                val builtLines = mutableListOf<NewTransactionLineRequest>()
-                var grossSum = 0.0
-                for (line in parsedLineItems) {
-                    val qty = line.quantity.replace(",", "").toDoubleOrNull() ?: 0.0
-                    when (val conv = PackagingConverter.resolve(line.product, qty, line.spokenUnit, type, null)) {
-                        is PackagingConversionResult.Blocked -> {
-                            binding.status.text = "NOT CONFIRMED: ${conv.reason}"
-                            return
-                        }
-                        is PackagingConversionResult.Converted -> {
-                            val lineTotal = if (type == "Sale" && line.spokenUnit.isBlank()) {
-                                PromoEngine.promotionTotal(line.product, qty)
-                                    ?: MoneyFormat.round2(qty * conv.unitPriceOrCost)
-                            } else {
-                                MoneyFormat.round2(qty * conv.unitPriceOrCost)
-                            }
-                            val effectiveUnit = if (qty > 0) MoneyFormat.round2(lineTotal / qty) else conv.unitPriceOrCost
-                            grossSum += lineTotal
-                            builtLines.add(
-                                NewTransactionLineRequest(
-                                    sku = line.product.sku,
-                                    productName = line.product.name,
-                                    quantity = qty,
-                                    unitLabel = line.spokenUnit.ifBlank { line.product.saleUnit },
-                                    baseQty = conv.baseQty,
-                                    stockGroupSku = conv.stockGroupSku,
-                                    unitPriceOrCost = effectiveUnit,
-                                    lineTotal = lineTotal,
-                                    unitCostSnapshot = line.product.costDouble()
-                                )
-                            )
-                        }
-                    }
-                }
-                val explicitDiscount = binding.discountInput.text.toString().replace(",", "").toDoubleOrNull() ?: 0.0
-                expectedNormalTotal = MoneyFormat.round2(grossSum)
-                val netTotal = MoneyFormat.round2((grossSum - explicitDiscount).coerceAtLeast(0.0))
-
-                req = NewTransactionRequest(
-                    commandType = type,
-                    paymentMethod = payment,
-                    accountProvider = account,
-                    paymentChannel = channel,
-                    counterpartyRef = reference,
-                    counterpartyId = matchedPartyId,
-                    description = "${builtLines.size} items",
-                    discountAmount = explicitDiscount,
-                    totalAmount = netTotal,
-                    rawText = speech,
-                    lines = builtLines
-                )
-            }
-
             type == "Sale" || type == "Purchase" -> {
-                val product = selectedProduct ?: run {
-                    binding.status.text = "NOT CONFIRMED: Select the correct product first."
+                val effectiveLines = buildEffectiveOrderLines(type)
+                if (effectiveLines.isEmpty()) {
+                    binding.status.text = "NOT CONFIRMED: Select a product and quantity (or add items to order)."
                     return
                 }
-                val qty = binding.quantityInput.text.toString().trim().replace(",", "").toDoubleOrNull()
-                if (qty == null || qty <= 0.0) {
-                    binding.status.text = "NOT CONFIRMED: Enter a valid quantity."
-                    return
-                }
-                val typedAmount = binding.amountInput.text.toString().trim().replace(",", "").toDoubleOrNull()
-                val spokenUnit = parser.detectSpokenUnit(speech)
-                val conv = PackagingConverter.resolve(
-                    product = product,
-                    quantity = qty,
-                    spokenUnit = spokenUnit,
-                    commandType = type,
-                    explicitUnitAmount = typedAmount
-                )
-                if (conv is PackagingConversionResult.Blocked) {
-                    binding.status.text = "NOT CONFIRMED: ${conv.reason}"
-                    return
-                }
-                val converted = conv as PackagingConversionResult.Converted
 
-                val promoTotal = if (type == "Sale" && !explicitSalePriceOverride && spokenUnit.isBlank()) {
-                    PromoEngine.promotionTotal(product, qty)
-                } else null
+                val builtLines = mutableListOf<NewTransactionLineRequest>()
+                var normalSum = 0.0
+                var grossSum = 0.0
 
-                val normalLineTotal = if (type == "Sale") {
-                    PromoEngine.promotionTotal(product, qty)
-                        ?: MoneyFormat.round2(qty * product.priceDouble())
-                } else {
-                    MoneyFormat.round2(qty * converted.unitPriceOrCost)
-                }
-                expectedNormalTotal = normalLineTotal
+                for (line in effectiveLines) {
+                    val conv = PackagingConverter.resolve(
+                        product = line.product,
+                        quantity = line.quantity,
+                        spokenUnit = line.spokenUnit,
+                        commandType = type,
+                        explicitUnitAmount = line.explicitUnitOverride
+                    )
+                    if (conv is PackagingConversionResult.Blocked) {
+                        binding.status.text = "NOT CONFIRMED: ${conv.reason}"
+                        return
+                    }
+                    val converted = conv as PackagingConversionResult.Converted
 
-                val grossTotal = promoTotal ?: MoneyFormat.round2(qty * converted.unitPriceOrCost)
-                val explicitDiscount = binding.discountInput.text.toString().replace(",", "").toDoubleOrNull() ?: 0.0
-                val priceOverrideDiscount = if (type == "Sale" && explicitSalePriceOverride) {
-                    (normalLineTotal - grossTotal).coerceAtLeast(0.0)
-                } else 0.0
-                val totalDiscount = MoneyFormat.round2(explicitDiscount + priceOverrideDiscount)
-                val netTotal = MoneyFormat.round2((grossTotal - explicitDiscount).coerceAtLeast(0.0))
-                val effectiveUnit = MoneyFormat.round2(netTotal / qty)
+                    val normalLineTotal = if (type == "Sale") {
+                        PromoEngine.promotionTotal(line.product, line.quantity)
+                            ?: MoneyFormat.round2(line.quantity * line.product.priceDouble())
+                    } else {
+                        MoneyFormat.round2(line.quantity * converted.unitPriceOrCost)
+                    }
 
-                req = NewTransactionRequest(
-                    commandType = type,
-                    paymentMethod = payment,
-                    accountProvider = account,
-                    paymentChannel = channel,
-                    counterpartyRef = reference,
-                    counterpartyId = matchedPartyId,
-                    description = product.name,
-                    discountAmount = totalDiscount,
-                    totalAmount = netTotal,
-                    rawText = speech,
-                    lines = listOf(
+                    val lineGross = if (type == "Sale" && line.explicitUnitOverride == null && line.spokenUnit.isBlank()) {
+                        PromoEngine.promotionTotal(line.product, line.quantity)
+                            ?: MoneyFormat.round2(line.quantity * converted.unitPriceOrCost)
+                    } else {
+                        MoneyFormat.round2(line.quantity * converted.unitPriceOrCost)
+                    }
+
+                    normalSum += normalLineTotal
+                    grossSum += lineGross
+
+                    val effectiveUnit = MoneyFormat.round2(lineGross / line.quantity)
+                    builtLines.add(
                         NewTransactionLineRequest(
-                            sku = product.sku,
-                            productName = product.name,
-                            quantity = qty,
-                            unitLabel = spokenUnit.ifBlank { product.saleUnit },
+                            sku = line.product.sku,
+                            productName = line.product.name,
+                            quantity = line.quantity,
+                            unitLabel = line.spokenUnit.ifBlank { line.product.saleUnit },
                             baseQty = converted.baseQty,
                             stockGroupSku = converted.stockGroupSku,
                             unitPriceOrCost = effectiveUnit,
-                            lineTotal = netTotal,
-                            unitCostSnapshot = product.costDouble()
+                            lineTotal = lineGross,
+                            unitCostSnapshot = line.product.costDouble()
                         )
                     )
+                }
+
+                val explicitDiscount = binding.discountInput.text.toString().replace(",", "").toDoubleOrNull() ?: 0.0
+                val priceOverrideDiscount = if (type == "Sale") (normalSum - grossSum).coerceAtLeast(0.0) else 0.0
+                val totalDiscount = MoneyFormat.round2(explicitDiscount + priceOverrideDiscount)
+                expectedNormalTotal = MoneyFormat.round2(normalSum)
+                val netTotal = MoneyFormat.round2((grossSum - explicitDiscount).coerceAtLeast(0.0))
+
+                // If single line and explicit discount applied, reflect net total on the single line
+                val finalLines = if (builtLines.size == 1 && explicitDiscount > 0.0) {
+                    val only = builtLines.first()
+                    val adjUnit = MoneyFormat.round2(netTotal / only.quantity)
+                    listOf(only.copy(unitPriceOrCost = adjUnit, lineTotal = netTotal))
+                } else {
+                    builtLines
+                }
+
+                val desc = if (finalLines.size == 1) finalLines.first().productName else "${finalLines.size} items"
+                req = NewTransactionRequest(
+                    commandType = type,
+                    paymentMethod = payment,
+                    accountProvider = account,
+                    paymentChannel = channel,
+                    counterpartyRef = reference,
+                    counterpartyId = matchedPartyId,
+                    description = desc,
+                    discountAmount = totalDiscount,
+                    totalAmount = netTotal,
+                    rawText = speech,
+                    lines = finalLines
                 )
             }
 
@@ -831,18 +1076,12 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
         confirmedRequest = req
         confirmedExpectedNormalTotal = expectedNormalTotal
 
-        val reviewBody = if (parsedLineItems.size >= 2) {
-            buildMultiLineReview(type, parsedLineItems, payment, account, channel, reference)
-        } else {
-            buildSingleReviewText(lastSuggestedPosFee)
-        }
-
         val approvalNote = if (decision.requiresSupervisorApproval) {
             "\n\n⚠ SUPERVISOR APPROVAL NEEDED: ${decision.reason}"
         } else {
             "\n\n✓ TRANSACTION CONFIRMED (Auto-Approved)"
         }
-        binding.parsed.text = reviewBody + approvalNote
+        binding.parsed.text = buildReviewText() + approvalNote
         binding.status.text = if (decision.requiresSupervisorApproval) {
             "Confirmed — Save will submit as Pending or ask for Supervisor PIN."
         } else {
@@ -977,7 +1216,11 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
     private fun updateProductDisplay() {
         val product = selectedProduct
         if (product == null) {
-            binding.productMatch.text = "No product selected"
+            binding.productMatch.text = if (orderLines.isNotEmpty()) {
+                "${orderLines.size} item(s) in order."
+            } else {
+                "No product selected"
+            }
             return
         }
         val canViewCosts = currentRole()?.canViewCosts() == true
@@ -989,47 +1232,12 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
     private fun productDisplayName(product: ShopProduct): String =
         "${product.name} ${product.size} ${product.saleUnit} — ${product.sku}".replace(Regex("\\s+"), " ").trim()
 
-    private fun buildMultiLineReview(
-        type: String,
-        lines: List<ParsedLineItem>,
-        payment: String,
-        account: String,
-        channel: String,
-        reference: String
-    ): String {
-        var grandTotal = 0.0
-        val body = lines.mapIndexed { index, line ->
-            val qty = line.quantity.toDoubleOrNull() ?: 0.0
-            val conv = PackagingConverter.resolve(line.product, qty, line.spokenUnit, type, null)
-            val lineTotalStr = when (conv) {
-                is PackagingConversionResult.Blocked -> conv.reason
-                is PackagingConversionResult.Converted -> {
-                    val total = if (type == "Sale" && line.spokenUnit.isBlank()) {
-                        PromoEngine.promotionTotal(line.product, qty) ?: (qty * conv.unitPriceOrCost)
-                    } else qty * conv.unitPriceOrCost
-                    grandTotal += total
-                    "₦${MoneyFormat.format(total)} (${conv.note})"
-                }
-            }
-            "${index + 1}. ${line.product.sku} | ${line.product.name} → $lineTotalStr"
-        }.joinToString("\n")
-
-        val discount = binding.discountInput.text.toString().replace(",", "").toDoubleOrNull() ?: 0.0
-        val net = (grandTotal - discount).coerceAtLeast(0.0)
-        return """
-            REVIEW MULTI-LINE TRANSACTION
-            Type: $type | Lines: ${lines.size}
-            $body
-            Discount: ₦${MoneyFormat.format(discount)}
-            GRAND TOTAL: ₦${MoneyFormat.format(net)}
-            Payment: $payment | Account: ${account.ifBlank { "n/a" }} | Channel: ${channel.ifBlank { "n/a" }}
-            Party/Ref: ${reference.ifBlank { "n/a" }}
-        """.trimIndent()
+    private fun refreshReviewPreview() {
+        binding.parsed.text = buildReviewText()
     }
 
-    private fun buildSingleReviewText(suggestedPosFee: Double? = null): String {
+    private fun buildReviewText(): String {
         val type = binding.typeSpinner.selectedItem?.toString() ?: "Sale"
-        val product = selectedProduct
         val speech = binding.raw.text.toString()
         val payment = binding.paymentSpinner.selectedItem?.toString() ?: "Cash"
         val account = parser.detectAccount(speech)
@@ -1049,7 +1257,7 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
                 val spokenFee = parser.extractPosFee(speech)
                 val feeDisplay = when {
                     spokenFee.isNotBlank() -> spokenFee
-                    suggestedPosFee != null -> "${MoneyFormat.format(suggestedPosFee)} (Fee-Band)"
+                    lastSuggestedPosFee != null -> "${MoneyFormat.format(lastSuggestedPosFee!!)} (Fee-Band)"
                     else -> "0"
                 }
                 """
@@ -1064,22 +1272,57 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
             }
 
             else -> {
-                val qty = binding.quantityInput.text.toString().replace(",", "").toDoubleOrNull() ?: 0.0
-                val unitAmt = binding.amountInput.text.toString().replace(",", "").toDoubleOrNull() ?: 0.0
+                val effective = buildEffectiveOrderLines(type)
                 val discount = binding.discountInput.text.toString().replace(",", "").toDoubleOrNull() ?: 0.0
-                val promo = if (type == "Sale" && !explicitSalePriceOverride) PromoEngine.promotionTotal(product, qty) else null
-                val gross = promo ?: (qty * unitAmt)
-                val net = (gross - discount).coerceAtLeast(0.0)
-                """
-                    REVIEW TRANSACTION
-                    Type: $type | SKU: ${product?.sku ?: "NOT SELECTED"}
-                    Product: ${product?.name ?: "NOT SELECTED"} (${product?.size.orEmpty()})
-                    Qty: ${binding.quantityInput.text} ${parser.detectSpokenUnit(speech).ifBlank { product?.saleUnit.orEmpty() }}
-                    Unit Price/Cost: ₦${binding.amountInput.text} | Discount: ₦${MoneyFormat.format(discount)}
-                    Total: ₦${MoneyFormat.format(net)}
-                    Payment: $payment | Account: ${account.ifBlank { "n/a" }} | Channel: ${channel.ifBlank { "n/a" }}
-                    Party/Ref: ${partyRef.ifBlank { "n/a" }}
-                """.trimIndent()
+                if (effective.size >= 2 || orderLines.isNotEmpty()) {
+                    var grandTotal = 0.0
+                    val body = effective.mapIndexed { idx, line ->
+                        val conv = PackagingConverter.resolve(
+                            line.product, line.quantity, line.spokenUnit, type, line.explicitUnitOverride
+                        )
+                        val str = when (conv) {
+                            is PackagingConversionResult.Blocked -> conv.reason
+                            is PackagingConversionResult.Converted -> {
+                                val total = if (type == "Sale" && line.explicitUnitOverride == null && line.spokenUnit.isBlank()) {
+                                    PromoEngine.promotionTotal(line.product, line.quantity)
+                                        ?: MoneyFormat.round2(line.quantity * conv.unitPriceOrCost)
+                                } else {
+                                    MoneyFormat.round2(line.quantity * conv.unitPriceOrCost)
+                                }
+                                grandTotal += total
+                                "₦${MoneyFormat.format(total)} (${conv.note})"
+                            }
+                        }
+                        "${idx + 1}. ${line.product.sku} | ${line.product.name} → $str"
+                    }.joinToString("\n")
+                    val net = (grandTotal - discount).coerceAtLeast(0.0)
+                    """
+                        REVIEW ORDER (${effective.size} LINES)
+                        Type: $type
+                        $body
+                        Discount: ₦${MoneyFormat.format(discount)}
+                        GRAND TOTAL: ₦${MoneyFormat.format(net)}
+                        Payment: $payment | Account: ${account.ifBlank { "n/a" }} | Channel: ${channel.ifBlank { "n/a" }}
+                        Party/Ref: ${partyRef.ifBlank { "n/a" }}
+                    """.trimIndent()
+                } else {
+                    val product = selectedProduct
+                    val qty = binding.quantityInput.text.toString().replace(",", "").toDoubleOrNull() ?: 0.0
+                    val unitAmt = binding.amountInput.text.toString().replace(",", "").toDoubleOrNull() ?: 0.0
+                    val promo = if (type == "Sale" && !explicitSalePriceOverride) PromoEngine.promotionTotal(product, qty) else null
+                    val gross = promo ?: (qty * unitAmt)
+                    val net = (gross - discount).coerceAtLeast(0.0)
+                    """
+                        REVIEW TRANSACTION
+                        Type: $type | SKU: ${product?.sku ?: "NOT SELECTED"}
+                        Product: ${product?.name ?: "NOT SELECTED"} (${product?.size.orEmpty()})
+                        Qty: ${binding.quantityInput.text} ${parser.detectSpokenUnit(speech).ifBlank { product?.saleUnit.orEmpty() }}
+                        Unit Price/Cost: ₦${binding.amountInput.text} | Discount: ₦${MoneyFormat.format(discount)}
+                        Total: ₦${MoneyFormat.format(net)}
+                        Payment: $payment | Account: ${account.ifBlank { "n/a" }} | Channel: ${channel.ifBlank { "n/a" }}
+                        Party/Ref: ${partyRef.ifBlank { "n/a" }}
+                    """.trimIndent()
+                }
             }
         }
     }
@@ -1101,7 +1344,7 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
         try { recognizer.cancel() } catch (_: Exception) {}
         suppressConfirmationInvalidation = true
         confirmedRequest = null
-        parsedLineItems = emptyList()
+        orderLines.clear()
         unresolvedChunks = emptyList()
         accumulatedVoiceText = ""
         explicitSalePriceOverride = false
@@ -1122,6 +1365,7 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
         selectSpinnerValue(binding.paymentSpinner, "Cash")
         selectSpinnerValue(binding.expenseCategorySpinner, ExpenseCategory.MISCELLANEOUS.label)
         updateContextualRows()
+        renderOrderLines()
         suppressConfirmationInvalidation = false
     }
 
@@ -1138,7 +1382,7 @@ class MainActivity : AppCompatActivity(), RecognitionListener {
             }
             if (qty.isNotBlank()) {
                 binding.quantityInput.setText(qty)
-                binding.parsed.text = buildSingleReviewText(lastSuggestedPosFee)
+                refreshReviewPreview()
                 binding.status.text = "Quantity heard as \"$heard\" → $qty."
             } else {
                 binding.status.text = "Quantity not understood: \"${alternatives.firstOrNull().orEmpty()}\""

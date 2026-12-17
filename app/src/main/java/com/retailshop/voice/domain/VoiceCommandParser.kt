@@ -125,11 +125,12 @@ class VoiceCommandParser(
         }
 
         // Fallback for continuous speech without commas or "and" (e.g., "sell 2 coke 50cl 3 fanta 50cl")
-        val norm = SpeechNormalizer.normalize(protectedText)
+        val normWithoutVerb = SpeechNormalizer.normalize(protectedText)
+            .replace(Regex("""^(?:sell|sale|sold|buy|bought|purchase|purchased)\s+"""), "")
         val boundaryRegex = Regex(
             """(?<=[a-z])\s+(?=(?:\d+|one|won|two|to|too|three|tree|four|for|five|six|seven|eight|ate|nine|ten|eleven|twelve|half)\s+(?!cl\b|ml\b|l\b|g\b|kg\b|in\b|for\b|naira\b|cash\b|bank\b|pos\b|credit\b|transfer\b)[a-z])"""
         )
-        val autoChunks = norm.split(boundaryRegex)
+        val autoChunks = normWithoutVerb.split(boundaryRegex)
             .map { it.trim() }
             .filter { it.isNotBlank() && !isModifierOnlyChunk(it) }
 

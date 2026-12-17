@@ -73,6 +73,7 @@ class VoiceCommandParser(
             amountText = spokenAmount.ifBlank { catalogueAmount },
             explicitUnitPriceOverride = explicitPriceOverride,
             expenseDescription = if (type == "Expense") extractExpenseDescription(originalText) else "",
+            expenseCategory = if (type == "Expense") detectExpenseCategory(originalText) else ExpenseCategory.MISCELLANEOUS.label,
             posType = if (type == "POS / Transfer") detectPosType(originalText) else "",
             principal = if (type == "POS / Transfer") extractPosPrincipal(originalText) else "",
             fee = if (type == "POS / Transfer") extractPosFee(originalText) else "",
@@ -202,6 +203,27 @@ class VoiceCommandParser(
         if (captured.isNotBlank()) return captured
         if (Regex("""\btransport(?:ation)?\b""").containsMatchIn(text)) return "Transport"
         return ""
+    }
+
+    fun detectExpenseCategory(speech: String): String {
+        val text = SpeechNormalizer.normalize(speech)
+        return when {
+            Regex("""\b(transport|transportation|okada|bike|bus|uber|bolt|fare|delivery|waybill)\b""").containsMatchIn(text) ->
+                ExpenseCategory.TRANSPORT.label
+            Regex("""\b(fuel|petrol|diesel|generator|gen|nepa|phcn|electricity|power|light|solar|inverter)\b""").containsMatchIn(text) ->
+                ExpenseCategory.POWER_FUEL.label
+            Regex("""\b(rent|shop rent|lease)\b""").containsMatchIn(text) ->
+                ExpenseCategory.RENT.label
+            Regex("""\b(salary|salaries|wages|wage|staff pay|allowance|bonus)\b""").containsMatchIn(text) ->
+                ExpenseCategory.STAFF_WAGES.label
+            Regex("""\b(data|airtime|internet|wifi|subscription|recharge)\b""").containsMatchIn(text) ->
+                ExpenseCategory.DATA_AIRTIME.label
+            Regex("""\b(repair|repairs|maintenance|nylon|polythene|bag|cleaning|bulb|broom|stationery|supplies)\b""").containsMatchIn(text) ->
+                ExpenseCategory.REPAIRS_SUPPLIES.label
+            Regex("""\b(bank charge|sms charge|stamp duty|maintenance fee|cot)\b""").containsMatchIn(text) ->
+                ExpenseCategory.BANK_CHARGES.label
+            else -> ExpenseCategory.MISCELLANEOUS.label
+        }
     }
 
     fun detectPosType(speech: String): String {

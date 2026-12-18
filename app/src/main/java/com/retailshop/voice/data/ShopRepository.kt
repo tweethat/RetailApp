@@ -1,5 +1,9 @@
 package com.retailshop.voice.data
 
+import android.database.sqlite.SQLiteDatabase
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import android.content.Context
 import androidx.room.withTransaction
 import com.retailshop.voice.domain.AccountingEngine
@@ -65,7 +69,8 @@ sealed class SaveTxResult {
 
 class ShopRepository(private val context: Context) {
 
-    private val db = AppDatabase.getInstance(context)
+    private val db: AppDatabase
+        get() = AppDatabase.getInstance(context)
 
     suspend fun initializeOfflineStore(): MigrationReport {
         seedDefaultsIfEmpty()
@@ -909,3 +914,73 @@ class ShopRepository(private val context: Context) {
         )
     }
 }
+// --- FULL DATABASE BACKUP & RESTORE ---
+
+    suspend fun backupDatabase(actor: StaffProfileEntity, out: OutputStream) {
+        require(UserRole.valueOf(actor.role).canManageSetupAndReports()) {
+            "Only Admin can back up the database."
+        }
+        logAudit(
+            actor,
+            "BACKUP_DB",
+            "Database",
+            "retail_shop_offline.db",
+            "Exported full offline database backup"
+        )
+        db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+        val dbFile = context.getDatabasePath("retail_shop_offline.db")
+        require(dbFile.exists()) { "Database file not found." }
+        dbFile.inputStream().use { input -> input.copyTo(out) }
+        out.flush()
+    }
+
+    suspend fun restoreDatabase(actor: StaffProfileEntity, input: InputStream): Result<Unit> = runCatching {
+        require(UserRole.valueOf(actor.role).canManageSetupAndReports()) {
+            "Only Admin can restore the database."
+        }
+        val tempFile = File(context.cacheDir, "restore_candidate.db")
+        try {
+            FileOutputStream(tempFile).use { out -> input.copyTo(out) }
+            require(tempFile.length() >= 1024L) { "Selected file is too small to be a valid database." }
+
+            val header = ByteArray(16)
+            tempFile.inputStream().use { it.read(header) }
+            require(String(header, Charsets.US_ASCII) == "SQLite format 3\u0000") {
+                "Selected file is not a valid SQLite database (.db)."
+            }
+
+            SQLiteDatabase.openDatabase(tempFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { sqlite ->
+                sqlite.rawQuery("PRAGMA quick_check", null).use { c ->
+                    require(c.moveToFirst() && c.getString(0).equals("ok", ignoreCase = true)) {
+                        "Database integrity check failed."
+                    }
+                }
+                sqlite.rawQuery(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('staff_profiles','products','ledger_transactions')",
+                    null
+                ).use { c ->
+                    require(c.moveToFirst() && c.getInt(0) == 3) {
+                        "Selected database does not belong to Retail Shop Voice."
+                    }
+                }
+            }
+
+            AppDatabase.closeAndClearInstance()
+            val dbFile = context.getDatabasePath("retail_shop_offline.db")
+            dbFile.parentFile?.mkdirs()
+            File(dbFile.absolutePath + "-wal").delete()
+            File(dbFile.absolutePath + "-shm").delete()
+            tempFile.inputStream().use { src ->
+                FileOutputStream(dbFile).use { dst -> src.copyTo(dst) }
+            }
+
+            context.getSharedPreferences("retail_shop_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("legacy_csv_migrated_v1", true)
+                .apply()
+
+            SessionManager.currentStaff = null
+        } finally {
+            tempFile.delete()
+        }
+    }

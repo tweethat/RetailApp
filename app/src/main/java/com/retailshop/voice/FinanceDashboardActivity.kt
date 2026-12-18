@@ -67,15 +67,16 @@ class FinanceDashboardActivity : AppCompatActivity() {
             }
         }
 
-    private val restoreDbLauncher =
-        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-            if (uri == null) return@registerForActivityResult
-            val actor = SessionManager.currentStaff ?: return@registerForActivityResult
-            lifecycleScope.launch {
-                val result = withContext(Dispatchers.IO) {
-                    contentResolver.openInputStream(uri)?.use { input ->
-                        repository.restoreDatabase(actor, input)
-                    } ?: Result.failure(IllegalStateException("Could not open selected backup file."))
+    lifecycleScope.launch {
+                val result: Result<Unit> = withContext(Dispatchers.IO) {
+                    val stream = contentResolver.openInputStream(uri)
+                    if (stream == null) {
+                        Result.failure(IllegalStateException("Could not open selected backup file."))
+                    } else {
+                        stream.use { input ->
+                            repository.restoreDatabase(actor, input)
+                        }
+                    }
                 }
                 result.fold(
                     onSuccess = {

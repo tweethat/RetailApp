@@ -1,6 +1,7 @@
 package com.retailshop.voice
 
 import android.app.AlertDialog
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
@@ -43,6 +44,62 @@ class FinanceDashboardActivity : AppCompatActivity() {
             }
         }
 
+    private val backupDbLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? ->
+            if (uri == null) return@registerForActivityResult
+            val actor = SessionManager.currentStaff ?: return@registerForActivityResult
+            lifecycleScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        contentResolver.openOutputStream(uri)?.use { out ->
+                            repository.backupDatabase(actor, out)
+                        } ?: error("Could not open backup destination.")
+                    }
+                }
+                Toast.makeText(
+                    this@FinanceDashboardActivity,
+                    result.fold(
+                        onSuccess = { "Full database backup saved." },
+                        onFailure = { "Backup failed: ${it.message}" }
+                    ),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+
+    private val restoreDbLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+            if (uri == null) return@registerForActivityResult
+            val actor = SessionManager.currentStaff ?: return@registerForActivityResult
+            lifecycleScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        repository.restoreDatabase(actor, input)
+                    } ?: Result.failure(IllegalStateException("Could not open selected backup file."))
+                }
+                result.fold(
+                    onSuccess = {
+                        Toast.makeText(
+                            this@FinanceDashboardActivity,
+                            "Database restored. Please sign in again.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        val intent = Intent(this@FinanceDashboardActivity, MainActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                        }
+                        startActivity(intent)
+                    },
+                    onFailure = { err ->
+                        AlertDialog.Builder(this@FinanceDashboardActivity)
+                            .setTitle("Restore Failed")
+                            .setMessage(err.message ?: "Invalid database backup file.")
+                            .setPositiveButton("OK", null)
+                            .show()
+                    }
+                )
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val actor = SessionManager.currentStaff
@@ -54,8 +111,9 @@ class FinanceDashboardActivity : AppCompatActivity() {
         setContentView(binding.root)
         repository = ShopRepository(this)
 
-        val role = UserRole.valueOf(actor.role)
-        binding.btnShopSetup.visibility = if (role.canManageSetupAndReports()) View.VISIBLE else View.GONE
+        val isAdmin = UserRole.valueOf(actor.role).canManageSetupAndReports()
+        binding.btnShopSetup.visibility = if (isAdmin) View.VISIBLE else View.GONE
+        binding.dbBackupRow.visibility = if (isAdmin) View.VISIBLE else View.GONE
 
         binding.btnRangeToday.setOnClickListener {
             val today = LocalDate.now().toString()
@@ -77,6 +135,19 @@ class FinanceDashboardActivity : AppCompatActivity() {
         binding.btnShopSetup.setOnClickListener { showShopSetupDialog() }
         binding.btnExportFinanceCsv.setOnClickListener {
             exportCsvLauncher.launch("Financial_Report_${fromDate}_to_${toDate}.csv")
+        }
+        binding.btnBackupDb.setOnClickListener {
+            backupDbLauncher.launch("RetailShopBackup_${LocalDate.now()}.db")
+        }
+        binding.btnRestoreDb.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("Restore Database Backup?")
+                .setMessage("This will replace all current offline data on this device with the selected .db backup file and sign you out.")
+                .setPositiveButton("CHOOSE .DB FILE") { _, _ ->
+                    restoreDbLauncher.launch(arrayOf("*/*"))
+                }
+                .setNegativeButton("CANCEL", null)
+                .show()
         }
 
         refreshDashboard()

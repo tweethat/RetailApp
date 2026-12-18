@@ -67,7 +67,11 @@ class FinanceDashboardActivity : AppCompatActivity() {
             }
         }
 
-    lifecycleScope.launch {
+    private val restoreDbLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+            if (uri == null) return@registerForActivityResult
+            val actor = SessionManager.currentStaff ?: return@registerForActivityResult
+            lifecycleScope.launch {
                 val result: Result<Unit> = withContext(Dispatchers.IO) {
                     val stream = contentResolver.openInputStream(uri)
                     if (stream == null) {
@@ -229,8 +233,14 @@ class FinanceDashboardActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(36, 16, 36, 8)
         }
-        val fromIn = EditText(this).apply { hint = "From YYYY-MM-DD"; setText(if (fromDate == "0000-00-00") LocalDate.now().withDayOfMonth(1).toString() else fromDate) }
-        val toIn = EditText(this).apply { hint = "To YYYY-MM-DD"; setText(toDate) }
+        val fromIn = EditText(this).apply {
+            hint = "From YYYY-MM-DD"
+            setText(if (fromDate == "0000-00-00") LocalDate.now().withDayOfMonth(1).toString() else fromDate)
+        }
+        val toIn = EditText(this).apply {
+            hint = "To YYYY-MM-DD"
+            setText(toDate)
+        }
         layout.addView(fromIn)
         layout.addView(toIn)
         AlertDialog.Builder(this)

@@ -92,8 +92,14 @@ class ProductMatcher {
             Regex("""\bcolgate\b.*\bmedium\b""").containsMatchIn(text) -> sku("CH061")?.let { return it }
             Regex("""\bsweet\s+me\b.*\bmedium\b""").containsMatchIn(text) -> sku("RS002")?.let { return it }
             Regex("""\bsachet\s+water\b|\bpure\s+water\b""").containsMatchIn(text) -> {
-                if (Regex("""\bcold\b""").containsMatchIn(text)) sku("DW065")?.let { return it }
-                else sku("DW066")?.let { return it }
+                val isCold = Regex("""\bcold\b""").containsMatchIn(text)
+                val isSingleUnit = Regex("""\b(unit|units|sachet|sachets|piece|pieces|for\s+100)\b""").containsMatchIn(text)
+                when {
+                    isCold && isSingleUnit -> sku("DW067")?.let { return it }
+                    isCold -> sku("DW065")?.let { return it }
+                    isSingleUnit -> sku("DW068")?.let { return it }
+                    else -> sku("DW066")?.let { return it }
+                }
             }
             Regex("""\bnutri\s*choco\b|\bnutrichoco\b""").containsMatchIn(text) ->
                 products.firstOrNull { it.name.contains("nutrichoco", true) || it.aliases.any { a -> a.contains("nutrichoco", true) } }?.let { return it }

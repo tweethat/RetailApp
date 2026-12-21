@@ -12,8 +12,8 @@ android {
         applicationId = "com.retailshop.voice"
         minSdk = 31
         targetSdk = 35
-        versionCode = 4
-        versionName = "4.9.1"
+        versionCode = 5
+        versionName = "4.9.2"
     }
 
     buildFeatures {

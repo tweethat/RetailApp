@@ -91,7 +91,7 @@ class ShopRepository(private val context: Context) {
             return report
         }
         return MigrationReport(0, 0, 0)
-    
+        }
 
     private suspend fun syncSachetWaterParentLinksIfNeeded() {
         val prefs = context.getSharedPreferences("retail_shop_prefs", Context.MODE_PRIVATE)

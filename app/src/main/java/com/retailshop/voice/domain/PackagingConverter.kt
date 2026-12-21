@@ -12,6 +12,11 @@ sealed class PackagingConversionResult {
     data class Blocked(val reason: String) : PackagingConversionResult()
 }
 
+data class PackagingAuditSummary(
+    val hasPackOrLinkConversion: Boolean,
+    val summaryText: String
+)
+
 object PackagingConverter {
 
     private val bulkUnits = setOf("pack", "bag", "multipack", "carton", "crate", "roll", "dozen")
@@ -19,31 +24,74 @@ object PackagingConverter {
         "unit", "piece", "bottle", "glass bottle", "can", "sachet", "stick",
         "tube", "bar", "voucher", "refill", "loaf", "sweet", "gum", "candy",
         "cube", "blade", "lighter", "battery", "handkerchief", "sponge",
-        "pencil", "pen", "marker", "book", "envelope", "tape", "ball", "pair", "ring", "tin"
+        "pencil", "pen", "marker", "book", "envelope", "tape", "ball", "pair", "ring", "tin",
+        "toothbrush"
     )
+
+    fun isBulkSaleUnit(product: ShopProduct): Boolean {
+        val saleUnitNorm = product.saleUnit.trim().lowercase()
+        val baseUnitNorm = product.baseStockUnit.trim().lowercase()
+        val packFactor = product.packSizeDouble()
+        return saleUnitNorm in bulkUnits && baseUnitNorm !in bulkUnits && packFactor > 1.0
+    }
+
+    fun matchesSaleUnit(spokenUnit: String, product: ShopProduct): Boolean {
+        val spokenNorm = spokenUnit.trim().lowercase()
+        if (spokenNorm.isBlank()) return true
+
+        val saleUnitNorm = product.saleUnit.trim().lowercase()
+        val baseUnitNorm = product.baseStockUnit.trim().lowercase()
+
+        if (spokenNorm == saleUnitNorm) return true
+        if (saleUnitNorm == "multipack" && spokenNorm == "pack") return true
+
+        if (saleUnitNorm in singleUnits) {
+            if (spokenNorm in setOf("unit", "piece")) return true
+            if (spokenNorm == baseUnitNorm) return true
+            if (spokenNorm == "bottle" && (saleUnitNorm == "glass bottle" || baseUnitNorm == "glass bottle")) return true
+        }
+        return false
+    }
 
     fun unitsEqual(a: String, b: String): Boolean {
         val normA = a.trim().lowercase()
         val normB = b.trim().lowercase()
         if (normA == normB) return true
-        if ((normA == "unit" && normB == "piece") || (normA == "piece" && normB == "unit")) return true
-        if ((normA == "unit" && normB == "bottle") || (normA == "bottle" && normB == "unit")) return true
+        if (setOf(normA, normB) == setOf("unit", "piece")) return true
+        if (setOf(normA, normB) == setOf("unit", "bottle")) return true
+        if (setOf(normA, normB) == setOf("bottle", "glass bottle")) return true
+        if (setOf(normA, normB) == setOf("multipack", "pack")) return true
         return false
     }
 
-    /**
-     * Resolves how a transaction line affects base stock on `parentSku` and what unit price/cost applies.
-     *
-     * Case 1: Product's `saleUnit` is itself a bulk unit (e.g., CG002 Pack -> 20 Sticks on CG001,
-     *         DW065 Sachet Water Bag -> 20 Sachets on DW065). Here, the catalog `sellPrice`/`unitCost`
-     *         is already for 1 bulk unit, and `baseQty = qty * unitsPerPack`.
-     *
-     * Case 2: Product's `saleUnit` is a single unit (`Unit`/`Bottle`/etc.), and `unitsPerPack > 1`
-     *         represents carton/pack size (e.g., DW041 12/carton, DW048 48/carton, DW056 24/carton, DW072 50/carton).
-     *         - If sold/bought in the normal `saleUnit`, `baseQty = qty * 1` and price is the single-unit price.
-     *         - If explicitly requested as `Carton` / `Pack` on a Purchase (or Sale with explicit price),
-     *           `baseQty = qty * unitsPerPack` and default carton cost = `unitCost * unitsPerPack`.
-     */
+    fun describeConversion(product: ShopProduct): PackagingAuditSummary {
+        val factor = product.packSizeDouble()
+        val group = product.effectiveParentSku()
+        val baseUnit = product.baseStockUnit.ifBlank { product.saleUnit }
+        val saleUnit = product.saleUnit.ifBlank { "Unit" }
+        val promo = PromoEngine.promotionRuleLabel(product.sku)
+        val promoSuffix = if (promo.isNotBlank()) " | $promo" else ""
+
+        return when {
+            isBulkSaleUnit(product) -> PackagingAuditSummary(
+                hasPackOrLinkConversion = true,
+                summaryText = "1 $saleUnit → ${MoneyFormat.format(factor)} $baseUnit (Group: $group)$promoSuffix"
+            )
+            factor > 1.0 -> PackagingAuditSummary(
+                hasPackOrLinkConversion = true,
+                summaryText = "1 $saleUnit → 1 $baseUnit | Carton/Pack = ${MoneyFormat.format(factor)} $baseUnit$promoSuffix"
+            )
+            !group.equals(product.sku, ignoreCase = true) -> PackagingAuditSummary(
+                hasPackOrLinkConversion = true,
+                summaryText = "1 $saleUnit → 1 $baseUnit (Linked to $group)$promoSuffix"
+            )
+            else -> PackagingAuditSummary(
+                hasPackOrLinkConversion = false,
+                summaryText = "1 $saleUnit → 1 $baseUnit (No carton/pack size set)$promoSuffix"
+            )
+        }
+    }
+
     fun resolve(
         product: ShopProduct,
         quantity: Double,
@@ -56,7 +104,6 @@ object PackagingConverter {
         }
 
         val saleUnitNorm = product.saleUnit.trim().lowercase()
-        val baseUnitNorm = product.baseStockUnit.trim().lowercase()
         val spokenNorm = spokenUnit.trim().lowercase()
         val packFactor = product.packSizeDouble()
         val stockGroup = product.effectiveParentSku()
@@ -67,10 +114,9 @@ object PackagingConverter {
             product.priceDouble()
         }
 
-        val saleUnitIsBulk = saleUnitNorm in bulkUnits && baseUnitNorm !in bulkUnits && packFactor > 1.0
-        val effectiveUnitMatchesSale = spokenNorm.isBlank() || unitsEqual(spokenNorm, saleUnitNorm)
+        val saleUnitIsBulk = isBulkSaleUnit(product)
 
-        if (effectiveUnitMatchesSale) {
+        if (matchesSaleUnit(spokenUnit, product)) {
             if (catalogUnitAmount <= 0.0) {
                 return PackagingConversionResult.Blocked("${product.name} has no usable unit price/cost.")
             }
@@ -88,8 +134,12 @@ object PackagingConverter {
             )
         }
 
-        // Spoken unit differs from catalogue saleUnit (e.g., "carton" spoken for a single-unit bottle SKU).
-        if (spokenNorm in setOf("carton", "pack") && saleUnitNorm in singleUnits && packFactor > 1.0) {
+        // Container / Carton / Pack purchase or priced sale for SKUs with unitsPerPack > 1
+        if (spokenNorm in setOf("carton", "pack", "crate", "bag") &&
+            !saleUnitIsBulk &&
+            packFactor > 1.0 &&
+            spokenNorm != saleUnitNorm
+        ) {
             val baseQty = quantity * packFactor
             if (explicitUnitAmount != null && explicitUnitAmount > 0.0) {
                 return PackagingConversionResult.Converted(
@@ -97,7 +147,7 @@ object PackagingConverter {
                     baseQty = baseQty,
                     stockGroupSku = stockGroup,
                     unitPriceOrCost = explicitUnitAmount,
-                    note = "${MoneyFormat.format(quantity)} $spokenUnit ($packFactor/${spokenUnit}) = ${MoneyFormat.format(baseQty)} ${product.baseStockUnit}"
+                    note = "${MoneyFormat.format(quantity)} $spokenUnit (${MoneyFormat.format(packFactor)}/$spokenUnit) = ${MoneyFormat.format(baseQty)} ${product.baseStockUnit}"
                 )
             }
             if (commandType == "Purchase" && product.costDouble() > 0.0) {
@@ -107,11 +157,11 @@ object PackagingConverter {
                     baseQty = baseQty,
                     stockGroupSku = stockGroup,
                     unitPriceOrCost = cartonCost,
-                    note = "${MoneyFormat.format(quantity)} $spokenUnit ($packFactor × ₦${MoneyFormat.format(product.costDouble())}) = ${MoneyFormat.format(baseQty)} ${product.baseStockUnit}"
+                    note = "${MoneyFormat.format(quantity)} $spokenUnit (${MoneyFormat.format(packFactor)} × ₦${MoneyFormat.format(product.costDouble())}) = ${MoneyFormat.format(baseQty)} ${product.baseStockUnit}"
                 )
             }
             return PackagingConversionResult.Blocked(
-                "${product.name} was requested as $spokenUnit ($packFactor/${spokenUnit}), enter the actual $spokenUnit price to confirm."
+                "${product.name} was requested as $spokenUnit (${MoneyFormat.format(packFactor)}/$spokenUnit), enter the actual $spokenUnit price to confirm."
             )
         }
 

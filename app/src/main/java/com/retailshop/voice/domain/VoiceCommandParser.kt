@@ -176,6 +176,7 @@ class VoiceCommandParser(
         val text = SpeechNormalizer.normalize(segment)
         return when {
             Regex("""\b(carton|cartons|cartoon|cartoons)\b""").containsMatchIn(text) -> "Carton"
+            Regex("""\b(multipack|multipacks|multi pack)\b""").containsMatchIn(text) -> "Multipack"
             Regex("""\b(pack|packs|park|parks)\b""").containsMatchIn(text) -> "Pack"
             Regex("""\b(bag|bags)\b""").containsMatchIn(text) -> "Bag"
             Regex("""\b(crate|crates)\b""").containsMatchIn(text) -> "Crate"
@@ -183,6 +184,14 @@ class VoiceCommandParser(
             Regex("""\b(piece|pieces|unit|units)\b""").containsMatchIn(text) -> "Unit"
             Regex("""\b(bottle|bottles)\b""").containsMatchIn(text) -> "Bottle"
             Regex("""\b(sachet|sachets)\b""").containsMatchIn(text) -> "Sachet"
+            Regex("""\b(tin|tins)\b""").containsMatchIn(text) -> "Tin"
+            Regex("""\b(cans)\b|\bcan\b(?!\s+(?:i|you|we|he|she|they)\b)""").containsMatchIn(text) -> "Can"
+            Regex("""\b(tube|tubes)\b""").containsMatchIn(text) -> "Tube"
+            Regex("""\b(bar|bars)\b""").containsMatchIn(text) -> "Bar"
+            Regex("""\b(pair|pairs)\b""").containsMatchIn(text) -> "Pair"
+            Regex("""\b(ring|rings)\b""").containsMatchIn(text) -> "Ring"
+            Regex("""\b(refill|refills)\b""").containsMatchIn(text) -> "Refill"
+            Regex("""\b(roll|rolls)\b""").containsMatchIn(text) -> "Roll"
             else -> ""
         }
     }

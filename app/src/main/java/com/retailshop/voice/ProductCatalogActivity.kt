@@ -24,6 +24,7 @@ import com.retailshop.voice.databinding.ActivityProductsBinding
 import com.retailshop.voice.databinding.ItemProductBinding
 import com.retailshop.voice.domain.CsvUtils
 import com.retailshop.voice.domain.MoneyFormat
+import com.retailshop.voice.domain.PackagingConverter
 import com.retailshop.voice.domain.UserRole
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -34,6 +35,7 @@ class ProductCatalogActivity : AppCompatActivity() {
     private lateinit var binding: ActivityProductsBinding
     private lateinit var repository: ShopRepository
     private var allRows: List<Pair<ProductEntity, Double>> = emptyList()
+    private var filterMode = "ALL"
 
     private val exportCatalogLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri: Uri? ->
@@ -59,6 +61,10 @@ class ProductCatalogActivity : AppCompatActivity() {
         repository = ShopRepository(this)
         binding.productsRecycler.layoutManager = LinearLayoutManager(this)
 
+        binding.btnFilterAllSkus.setOnClickListener { filterMode = "ALL"; filterAndShow(actor, binding.searchProductInput.text.toString()) }
+        binding.btnFilterConvertedSkus.setOnClickListener { filterMode = "CONVERTED"; filterAndShow(actor, binding.searchProductInput.text.toString()) }
+        binding.btnFilterSingleSkus.setOnClickListener { filterMode = "SINGLE"; filterAndShow(actor, binding.searchProductInput.text.toString()) }
+
         binding.btnAddProduct.setOnClickListener { showProductDialog(actor, null) }
         binding.btnExportPendingSkus.setOnClickListener { exportCatalogLauncher.launch("Products_Catalog_Export.csv") }
 
@@ -79,16 +85,21 @@ class ProductCatalogActivity : AppCompatActivity() {
                 repository.getAllProducts().map { p -> p to repository.getStockOnHand(p) }
             }
             allRows = loaded
-            binding.productHeader.text = "Product Master (${loaded.size} SKUs)"
             filterAndShow(actor, binding.searchProductInput.text.toString())
         }
     }
 
     private fun filterAndShow(actor: StaffProfileEntity, query: String) {
         val q = query.trim().lowercase()
-        val filtered = if (q.isBlank()) allRows else allRows.filter { (p, _) ->
+        val byMode = when (filterMode) {
+            "CONVERTED" -> allRows.filter { (p, _) -> PackagingConverter.describeConversion(p.toDomain()).hasPackOrLinkConversion }
+            "SINGLE" -> allRows.filter { (p, _) -> !PackagingConverter.describeConversion(p.toDomain()).hasPackOrLinkConversion }
+            else -> allRows
+        }
+        val filtered = if (q.isBlank()) byMode else byMode.filter { (p, _) ->
             p.sku.lowercase().contains(q) || p.name.lowercase().contains(q) || p.brand.lowercase().contains(q)
         }
+        binding.productHeader.text = "Product Master ($filterMode: ${filtered.size} / ${allRows.size} SKUs)"
         binding.productsRecycler.adapter = ProductAdapter(filtered) { entity ->
             showProductDialog(actor, entity)
         }
@@ -195,8 +206,9 @@ class ProductCatalogActivity : AppCompatActivity() {
 
         override fun onBindViewHolder(holder: VH, position: Int) {
             val (p, stock) = items[position]
+            val conv = PackagingConverter.describeConversion(p.toDomain())
             holder.b.prodTitle.text = "${p.sku} • ${p.name} ${p.size}".trim()
-            holder.b.prodMeta.text = "Cost: ₦${MoneyFormat.format(p.unitCost)} | Sell: ₦${MoneyFormat.format(p.sellPrice)} | ${p.saleUnit}"
+            holder.b.prodMeta.text = "Cost: ₦${MoneyFormat.format(p.unitCost)} | Sell: ₦${MoneyFormat.format(p.sellPrice)} | ${conv.summaryText}"
             holder.b.prodStock.text = "Stock: ${MoneyFormat.format(stock)} ${p.baseStockUnit} (Group: ${p.parentSku.ifBlank { p.sku }})"
             holder.b.btnEditProduct.setOnClickListener { onEdit(p) }
         }

@@ -91,21 +91,21 @@ class PackagingConverterTest {
         val matcher = ProductMatcher()
 
         val coldUnit = matcher.findProduct("sell 3 sachet water cold unit", catalog)
-        assertEquals("DW067", coldUnit?.sku)
-        assertEquals("DW065", coldUnit?.effectiveParentSku())
-        assertEquals(100.0, PromoEngine.promotionTotal(coldUnit, 3.0)!!, 0.01)
-        assertEquals(150.0, PromoEngine.promotionTotal(coldUnit, 4.0)!!, 0.01)
+     assertEquals("coldUnit sku mismatch (check ProductMatcher.kt)", "DW067", coldUnit?.sku)
+     assertEquals("DW067 parentSku mismatch (check products_v18_android_catalog.csv)", "DW065", coldUnit?.effectiveParentSku())
+     assertEquals(100.0, PromoEngine.promotionTotal(coldUnit, 3.0)!!, 0.01)
+     assertEquals(150.0, PromoEngine.promotionTotal(coldUnit, 4.0)!!, 0.01)
 
-        val roomUnit = matcher.findProduct("sell 4 pure water sachets", catalog)
-        assertEquals("DW068", roomUnit?.sku)
-        assertEquals("DW066", roomUnit?.effectiveParentSku())
-        assertEquals(100.0, PromoEngine.promotionTotal(roomUnit, 4.0)!!, 0.01)
+     val roomUnit = matcher.findProduct("sell 4 pure water sachets", catalog)
+     assertEquals("roomUnit sku mismatch (check ProductMatcher.kt)", "DW068", roomUnit?.sku)
+     assertEquals("DW068 parentSku mismatch (check products_v18_android_catalog.csv)", "DW066", roomUnit?.effectiveParentSku())
+     assertEquals(100.0, PromoEngine.promotionTotal(roomUnit, 4.0)!!, 0.01)
 
-        val coldBag = matcher.findProduct("sell 2 sachet water cold", catalog)
-        assertEquals("DW065", coldBag?.sku)
-        val bagConv = PackagingConverter.resolve(coldBag!!, 2.0, "", "Sale", null) as PackagingConversionResult.Converted
-        assertEquals(40.0, bagConv.baseQty, 0.001)
-        assertEquals("DW065", bagConv.stockGroupSku)
+     val coldBag = matcher.findProduct("sell 2 sachet water cold", catalog)
+     assertEquals("coldBag sku mismatch (check ProductMatcher.kt)", "DW065", coldBag?.sku)
+     val bagConv = PackagingConverter.resolve(coldBag!!, 2.0, "", "Sale", null) as PackagingConversionResult.Converted
+     assertEquals(40.0, bagConv.baseQty, 0.001)
+     assertEquals("DW065", bagConv.stockGroupSku)
     }
 
     @Test

@@ -93,7 +93,10 @@ class ProductMatcher {
             Regex("""\bsweet\s+me\b.*\bmedium\b""").containsMatchIn(text) -> sku("RS002")?.let { return it }
             Regex("""\bsachet\s+water\b|\bpure\s+water\b""").containsMatchIn(text) -> {
                 val isCold = Regex("""\bcold\b""").containsMatchIn(text)
-                val isSingleUnit = Regex("""\b(unit|units|sachet|sachets|piece|pieces|for\s+100)\b""").containsMatchIn(text)
+                val isBag = Regex("""\b(bag|bags)\b""").containsMatchIn(text)
+                val isSingleUnit = !isBag && Regex(
+                    """\b(unit|units|sachets|piece|pieces|for\s+100)\b|\bsachet\b(?!\s+water\b)"""
+                ).containsMatchIn(text)
                 when {
                     isCold && isSingleUnit -> sku("DW067")?.let { return it }
                     isCold -> sku("DW065")?.let { return it }

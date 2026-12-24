@@ -75,10 +75,6 @@ class ShopRepository(private val context: Context) {
     suspend fun initializeOfflineStore(): MigrationReport {
         seedDefaultsIfEmpty()
         seedCatalogFromAssetsIfEmpty()
-
-        suspend fun initializeOfflineStore(): MigrationReport {
-        seedDefaultsIfEmpty()
-        seedCatalogFromAssetsIfEmpty()
         syncSachetWaterParentLinksIfNeeded()
 
         val prefs = context.getSharedPreferences("retail_shop_prefs", Context.MODE_PRIVATE)
@@ -91,7 +87,7 @@ class ShopRepository(private val context: Context) {
             return report
         }
         return MigrationReport(0, 0, 0)
-        }
+    }
 
     private suspend fun syncSachetWaterParentLinksIfNeeded() {
         val prefs = context.getSharedPreferences("retail_shop_prefs", Context.MODE_PRIVATE)
@@ -105,18 +101,6 @@ class ShopRepository(private val context: Context) {
             }
         }
         prefs.edit().putBoolean("catalog_sync_sachet_parent_v1", true).apply()
-    }
-
-        val prefs = context.getSharedPreferences("retail_shop_prefs", Context.MODE_PRIVATE)
-        if (!prefs.getBoolean("legacy_csv_migrated_v1", false)) {
-            val report = LegacyCsvMigrator(db).migrateIfNeeded(
-                voiceQueueCsv = File(context.filesDir, "voice_queue.csv"),
-                pendingProductsCsv = File(context.filesDir, "pending_products.csv")
-            )
-            prefs.edit().putBoolean("legacy_csv_migrated_v1", true).apply()
-            return report
-        }
-        return MigrationReport(0, 0, 0)
     }
 
     // --- FULL DATABASE BACKUP & RESTORE ---
